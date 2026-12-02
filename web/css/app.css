@@ -208,6 +208,24 @@ a.btn { display: inline-block; text-decoration: none; margin-top: 1rem; }
 .upload input[type="file"] { color: var(--muted); }
 .upload-bar { margin-top: 1rem; }
 .upload-bar span { background: var(--accent); transition: width 0.2s; }
+
+/* Drop zone: a big, obvious target for the video */
+.drop-zone { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.4rem;
+  min-height: 240px; padding: 2rem 1.5rem; margin-bottom: 1.2rem; text-align: center; cursor: pointer;
+  border: 3px dashed var(--line); border-radius: var(--radius); background: color-mix(in srgb, var(--accent) 4%, transparent);
+  transition: border-color 0.15s, background 0.15s, transform 0.15s; }
+.drop-zone:hover, .drop-zone:focus-visible { border-color: var(--accent); outline: none;
+  background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.drop-zone.dragging { border-color: var(--accent); border-style: solid; transform: scale(1.01);
+  background: color-mix(in srgb, var(--accent) 15%, transparent); }
+.drop-zone.has-file { border-style: solid; border-color: var(--good); }
+.drop-zone.bad-file { border-style: solid; border-color: var(--miss); }
+.drop-zone.busy { cursor: progress; }
+.drop-icon { font-size: 3rem; line-height: 1; }
+.drop-title { font-size: 1.25rem; word-break: break-word; }
+.drop-detail { color: var(--muted); }
+.drop-bar { width: min(420px, 100%); margin-top: 0.8rem; }
+.drop-bar span { background: var(--accent); transition: width 0.2s; }
 .tag.good { border-color: var(--good); color: var(--good); }
 .tag.bad { border-color: var(--miss); color: var(--miss); }
 .tag.busy { border-color: var(--accent); color: #d6e2ee; }

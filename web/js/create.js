@@ -10,9 +10,7 @@
 import { el, sensei } from "./dom.js";
 import { api } from "./api.js";
 import { deleteControl } from "./remove.js";
-
-const MAX_BYTES = 2 * 1024 ** 3;
-const TYPES = { "video/mp4": "MP4", "video/quicktime": "MOV" };
+import { checkVideo, firstVideo, formatBytes, titleFromFilename, videoType } from "./upload-file.js";
 let pollTimer = null;
 
 // ---------------------------------------------------------------------------
@@ -72,7 +70,7 @@ export function steps(v) {
     : captionsDone ? { label: "Subtitles", state: "done", detail: [languageChips(v), v.safetyCheckAt ? ` took ${between(v.processedAt, v.safetyCheckAt)}` : ""] }
     : transcoded ? { label: "Subtitles", state: "active",
                      detail: translating ? [languageChips(v), " Translating · ", since(v.translatingAt || v.processedAt)]
-                                         : ["Transcribing English · ", since(v.processedAt)] }
+                                         : ["Transcribing (language detected automatically) · ", since(v.processedAt)] }
     : { label: "Subtitles", state: "todo", detail: "" };
 
   // 4. Safety check (Rekognition) - started at upload, collected here
@@ -190,43 +188,117 @@ async function renderUploads(list, isEducator) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Drop zone: a big target to drag a video onto, or click / press Enter to browse.
+// Returns { node, getFile, reset, progress(fraction, loaded, total) }.
+// ---------------------------------------------------------------------------
+function dropZone({ onFile }) {
+  const input = el("input", { type: "file", accept: "video/mp4,video/quicktime,.mp4,.m4v,.mov", className: "visually-hidden", tabIndex: -1 });
+  const heading = el("strong", { className: "drop-title" }, "Drag your video here");
+  const detail = el("span", { className: "drop-detail" }, "or click to choose a file · MP4 or MOV · up to 2 GB");
+  const bar = el("div", { className: "bar drop-bar", hidden: true }, el("span", { style: "width: 0%" }));   // a block, so it has a height
+  const zone = el("div", { className: "drop-zone", tabIndex: 0, role: "button",
+                           ariaLabel: "Choose a video to upload, or drag one here" },
+    el("span", { className: "drop-icon", ariaHidden: "true" }, "🎬"), heading, detail, bar);
+  let chosen = null;
+
+  const choose = (file) => {
+    if (!file) return;
+    chosen = file;
+    const problem = checkVideo(file);
+    zone.classList.toggle("has-file", !problem);
+    zone.classList.toggle("bad-file", Boolean(problem));
+    heading.textContent = problem ? "That file can't be uploaded" : file.name;
+    detail.textContent = problem || `${formatBytes(file.size)} · ${videoType(file) === "video/quicktime" ? "MOV" : "MP4"} · click to choose a different file`;
+    onFile(file, problem);
+  };
+
+  zone.addEventListener("click", () => { if (!zone.classList.contains("busy")) input.click(); });
+  zone.addEventListener("keydown", (e) => {
+    if ((e.key === "Enter" || e.key === " ") && !zone.classList.contains("busy")) { e.preventDefault(); input.click(); }
+  });
+  input.addEventListener("change", () => choose(input.files[0]));
+  // Drag events: highlight while a file is over the zone. dragleave fires for child elements too,
+  // so a counter tracks whether the pointer has really left.
+  let depth = 0;
+  zone.addEventListener("dragenter", (e) => { e.preventDefault(); depth += 1; zone.classList.add("dragging"); });
+  zone.addEventListener("dragover", (e) => { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; });
+  zone.addEventListener("dragleave", () => { depth = Math.max(0, depth - 1); if (!depth) zone.classList.remove("dragging"); });
+  zone.addEventListener("drop", (e) => {
+    e.preventDefault();
+    depth = 0;
+    zone.classList.remove("dragging");
+    if (!zone.classList.contains("busy")) choose(firstVideo(e.dataTransfer.files));
+  });
+
+  return {
+    node: el("div", {}, zone, input),
+    getFile: () => chosen,
+    progress(fraction, loaded, total) {          // null = finished: hide the bar
+      zone.classList.toggle("busy", fraction !== null);
+      bar.hidden = fraction === null;
+      if (fraction === null) return;
+      bar.firstChild.style.width = `${Math.round(fraction * 100)}%`;
+      detail.textContent = `Uploading… ${Math.round(fraction * 100)}% · ${formatBytes(loaded)} of ${formatBytes(total)}`;
+    },
+    reset() {
+      chosen = null;
+      input.value = "";
+      zone.classList.remove("has-file", "bad-file", "busy");
+      heading.textContent = "Drag your video here";
+      detail.textContent = "or click to choose a file · MP4 or MOV · up to 2 GB";
+      bar.hidden = true;
+      bar.firstChild.style.width = "0%";
+    },
+  };
+}
+
 export async function renderCreate(app, user) {
   const isEducator = user.groups.includes("educators");
   const title = el("input", { placeholder: "e.g. Why a capstone project gets you hired", maxLength: 120 });
-  const file = el("input", { type: "file", accept: "video/mp4,video/quicktime" });
-  const bar = el("div", { className: "bar upload-bar", hidden: true }, el("span", { style: "width: 0%" }));
   const status = el("p", { className: "status", role: "status" });
   const list = el("div", { className: "teach-list" }, el("p", { className: "meta" }, "Loading your uploads…"));
+  let titleWasSuggested = false;
+  const zone = dropZone({
+    onFile: (video, problem) => {
+      status.textContent = problem || "";
+      // Suggest a title from the file name, but never overwrite one the creator typed
+      if (!problem && (!title.value.trim() || titleWasSuggested)) {
+        title.value = titleFromFilename(video.name);
+        titleWasSuggested = true;
+      }
+    },
+  });
+  title.addEventListener("input", () => { titleWasSuggested = false; });
 
   const button = el("button", {
     className: "btn big",
     onclick: async () => {
-      const video = file.files[0];
+      const video = zone.getFile();
+      const problem = checkVideo(video);
+      if (problem) return void (status.textContent = problem);
       if (title.value.trim().length < 3) return void (status.textContent = "Give the lesson a title (at least 3 characters).");
-      if (!video) return void (status.textContent = "Choose a video file.");
-      if (!TYPES[video.type]) return void (status.textContent = "Only MP4 or MOV videos.");
-      if (video.size > MAX_BYTES) return void (status.textContent = "Videos can be up to 2 GB.");
       button.disabled = true;
       try {
         status.textContent = "Preparing upload…";
         const created = await api("/videos", {
           method: "POST",
-          body: { title: title.value.trim(), contentType: video.type, fileSizeBytes: video.size },
+          body: { title: title.value.trim(), contentType: videoType(video), fileSizeBytes: video.size },
         });
-        bar.hidden = false;
         await uploadToS3(created.upload, video, (fraction) => {
-          bar.firstChild.style.width = `${Math.round(fraction * 100)}%`;
-          status.textContent = `Uploading… ${Math.round(fraction * 100)}%`;
+          zone.progress(fraction, fraction * video.size, video.size);
+          status.textContent = "";
         });
         status.textContent = "Uploaded. Transcoding, subtitles and ClipSensei's questions take about 5 minutes - this list updates by itself.";
         title.value = "";
-        file.value = "";
+        titleWasSuggested = false;
+        zone.reset();
         await renderUploads(list, isEducator);
       } catch (error) {
+        zone.progress(null);
         status.textContent = error.message;
       } finally {
         button.disabled = false;
-        setTimeout(() => { bar.hidden = true; bar.firstChild.style.width = "0%"; }, 1500);
       }
     },
   }, "Upload lesson");
@@ -238,13 +310,12 @@ export async function renderCreate(app, user) {
           el("p", { className: "eyebrow" }, "Creator"),
           el("h1", {}, "Upload a lesson"),
         ),
-        sensei("Upload a video. I'll stream it in HD, add subtitles in 5 languages and draft the practice questions."),
+        sensei("Drop in a video. I'll stream it in HD, add subtitles in 5 languages and draft the practice questions."),
       ),
       el("section", { className: "upload" },
+        zone.node,
         el("label", { className: "field" }, el("span", {}, "Lesson title"), title),
-        el("label", { className: "field" }, el("span", {}, "Video (MP4 or MOV, up to 2 GB)"), file),
         el("div", { className: "practice-actions" }, button),
-        bar,
         status,
       ),
       el("h2", {}, "Your uploads"),
