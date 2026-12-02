@@ -1,7 +1,8 @@
-"""TranslateSubtitles - translates the English WebVTT subtitles into one language.
+"""TranslateSubtitles - translates the lesson's original-language WebVTT subtitles into one language.
 
-Called once per language by the workflow's Map state (fr, es, it, el run in parallel).
-Translates cue by cue so every timestamp stays exactly the same as the English file.
+Called once per language by the workflow's Map state (the four languages other than the
+one spoken in the video, in parallel). A Spanish film is translated from Spanish, never
+via English. Translates cue by cue so every timestamp stays exactly the same as the original.
 Never raises for a bad translation: it reports ok=false, so one failed language
 can't break the others or the lesson.
 """
@@ -56,11 +57,12 @@ def translate_vtt(vtt_text, translate_line):
 
 def handler(event, context):
     video_id, lang = event["videoId"], event["lang"]
+    source = event.get("sourceLang", "en")      # the spoken language, detected by Transcribe
     prefix = f"processed/{video_id}/transcript"
     try:
-        english = s3().get_object(Bucket=MEDIA_BUCKET, Key=f"{prefix}/subtitles.en.vtt")["Body"].read().decode()
-        translated = translate_vtt(english, lambda text: translator().translate_text(
-            Text=text, SourceLanguageCode="en", TargetLanguageCode=lang)["TranslatedText"])
+        original = s3().get_object(Bucket=MEDIA_BUCKET, Key=f"{prefix}/subtitles.{source}.vtt")["Body"].read().decode()
+        translated = translate_vtt(original, lambda text: translator().translate_text(
+            Text=text, SourceLanguageCode=source, TargetLanguageCode=lang)["TranslatedText"])
         key = f"{prefix}/subtitles.{lang}.vtt"
         s3().put_object(Bucket=MEDIA_BUCKET, Key=key, Body=translated.encode(), ContentType="text/vtt")
         # ADD to a string set is atomic, so the 4 parallel translations never overwrite each other

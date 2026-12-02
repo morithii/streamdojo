@@ -2,8 +2,11 @@
 
 1. Reads Transcribe's JSON and writes a clean transcript (sentences with start
    times) for ClipSensei to generate learning objectives from later.
-2. Copies the English subtitles to subtitles.en.vtt (the name the player expects).
-3. Marks the lesson's captions TRANSCRIBED and adds "en" to its subtitle languages.
+2. Finds the language Transcribe detected (e.g. es-ES for a Spanish film) and copies
+   the subtitles to subtitles.<lang>.vtt (e.g. subtitles.es.vtt, the name the player expects).
+3. Marks the lesson's captions TRANSCRIBED, records the spoken language and adds it
+   to the lesson's subtitle languages.
+4. Returns the spoken language and the other StreamDojo languages to translate into.
 """
 import json
 import os
@@ -12,6 +15,9 @@ import boto3
 
 TABLE_NAME = os.environ.get("TABLE_NAME", "")
 MEDIA_BUCKET = os.environ.get("MEDIA_BUCKET", "")
+
+LANGUAGES = ["en", "fr", "es", "it", "el"]   # every lesson gets subtitles in all five
+DEFAULT_LANGUAGE = "en"                      # used only if Transcribe reports no language
 
 _s3 = None
 _table = None
@@ -51,23 +57,35 @@ def clean_transcript(transcribe_json):
     return {"text": full_text, "segments": segments}
 
 
+def spoken_language(transcribe_json):
+    """'es-ES' -> 'es'. Transcribe puts the detected language in results.language_code."""
+    code = transcribe_json.get("results", {}).get("language_code") or DEFAULT_LANGUAGE
+    lang = code.split("-")[0].lower()
+    return lang if lang in LANGUAGES else DEFAULT_LANGUAGE
+
+
 def handler(event, context):
     video_id = event["videoId"]
     prefix = f"processed/{video_id}/transcript"
     job = f"streamdojo-{video_id}"               # Transcribe names its files after the job
 
     raw = s3().get_object(Bucket=MEDIA_BUCKET, Key=f"{prefix}/{job}.json")["Body"].read()
-    clean = clean_transcript(json.loads(raw))
+    transcribe_json = json.loads(raw)
+    source = spoken_language(transcribe_json)
+    clean = clean_transcript(transcribe_json)
+    clean["language"] = source                   # ClipSensei knows what it is reading
     s3().put_object(Bucket=MEDIA_BUCKET, Key=f"{prefix}/clean.json",
                     Body=json.dumps(clean).encode(), ContentType="application/json")
 
-    s3().copy_object(Bucket=MEDIA_BUCKET, Key=f"{prefix}/subtitles.en.vtt",
+    s3().copy_object(Bucket=MEDIA_BUCKET, Key=f"{prefix}/subtitles.{source}.vtt",
                      CopySource={"Bucket": MEDIA_BUCKET, "Key": f"{prefix}/{job}.vtt"},
                      ContentType="text/vtt", MetadataDirective="REPLACE")
 
     table().update_item(
         Key={"PK": f"VIDEO#{video_id}", "SK": "META"},
-        UpdateExpression="SET captionStatus = :t, transcriptPath = :p ADD subtitleLanguages :en",
-        ExpressionAttributeValues={":t": "TRANSCRIBED", ":p": f"{prefix}/clean.json", ":en": {"en"}},
+        UpdateExpression="SET captionStatus = :t, transcriptPath = :p, sourceLanguage = :src ADD subtitleLanguages :lang",
+        ExpressionAttributeValues={":t": "TRANSCRIBED", ":p": f"{prefix}/clean.json",
+                                   ":src": source, ":lang": {source}},
     )
-    return {"videoId": video_id, "segments": len(clean["segments"])}
+    targets = [lang for lang in LANGUAGES if lang != source]   # always the other four
+    return {"videoId": video_id, "segments": len(clean["segments"]), "sourceLang": source, "targets": targets}

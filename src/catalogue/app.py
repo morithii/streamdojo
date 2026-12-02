@@ -89,7 +89,8 @@ def get_lesson(video_id):
     if not item or item.get("objectivesStatus") != "PUBLISHED" or item.get("processingStatus") != "READY":
         return response(404, {"message": "Lesson not found"})
     languages = sorted(item.get("subtitleLanguages", set()), key=lambda l: (l != "en", l))   # English first
-    subtitles = [{"lang": lang, "label": LANGUAGE_NAMES.get(lang, lang),
+    spoken = item.get("sourceLanguage")         # the language the video is actually spoken in
+    subtitles = [{"lang": lang, "label": LANGUAGE_NAMES.get(lang, lang) + (" (original)" if lang == spoken else ""),
                   "url": media_url(f"processed/{video_id}/transcript/subtitles.{lang}.vtt")} for lang in languages]
     return response(200, {**card(item), "hlsUrl": media_url(item.get("hlsPath")), "subtitles": subtitles,
                           "captionStatus": item.get("captionStatus"), "objectiveCount": item.get("objectiveCount")})

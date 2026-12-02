@@ -80,7 +80,7 @@ Every read is a `GetItem` or a `Query` on a key. **No scans.**
 
 ## Status lifecycles
 
-Each lesson has **three separate statuses**, so a failure in one part never marks the whole lesson as failed. If translation breaks, the video still plays with English subtitles.
+Each lesson has **three separate statuses**, so a failure in one part never marks the whole lesson as failed. If translation breaks, the video still plays with subtitles in its spoken language (recorded as `sourceLanguage`).
 
 ```
 processingStatus:  UPLOADING ─▶ PROCESSING ─▶ READY

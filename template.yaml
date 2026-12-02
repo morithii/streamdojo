@@ -8,7 +8,7 @@
 #   Step 5  - DynamoDB tables, private upload bucket, POST /videos (presigned upload) + GET /videos
 #   Step 6  - upload event -> EventBridge -> Step Functions (starts exactly once)
 #   Step 7  - MediaConvert: adaptive HLS (360p/720p/1080p), audio for Transcribe, thumbnail
-#   Steps 8-9 - Transcribe (English subtitles + clean transcript) -> Translate (fr, es, it, el)
+#   Steps 8-9 - Transcribe (detects the spoken language; subtitles + clean transcript) -> Translate into the other 4 of en, fr, es, it, el
 #   Steps 10-11 - ClipSensei (Bedrock) drafts learning objectives -> educator review + publish API
 #   Steps 12-13 - learner practice (active recall), ClipSensei marking with evidence checks, spaced repetition
 #   Step 14 - educator insights: what's sticking, what isn't, who needs help (+ ClipSensei summary)
@@ -646,7 +646,7 @@ Resources:
   # Steps 8-9: captions - Transcribe (English) then Translate (fr, es, it, el)
   # ===========================================================================
 
-  # Cleans Transcribe's output for ClipSensei and publishes the English subtitles
+  # Cleans Transcribe's output for ClipSensei and publishes the subtitles in the spoken language
   PrepareTranscriptFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -672,7 +672,7 @@ Resources:
               Action: dynamodb:UpdateItem
               Resource: !GetAtt AppTable.Arn
 
-  # Translates the English subtitles into one language (called 4x in parallel)
+  # Translates the original-language subtitles into one language (called 4x in parallel)
   TranslateSubtitlesFunction:
     Type: AWS::Serverless::Function
     Properties:

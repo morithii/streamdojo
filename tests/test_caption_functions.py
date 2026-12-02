@@ -65,3 +65,79 @@ def test_clean_transcript_falls_back_without_segments():
     pt = load("prepare_transcript")
     clean = pt.clean_transcript({"results": {"transcripts": [{"transcript": "Just text"}]}})
     assert clean["segments"] == [{"start": "00:00", "text": "Just text"}]
+
+
+# ---- language detection: a Spanish film keeps Spanish subtitles and is translated FROM Spanish ----
+
+class FakeS3:
+    def __init__(self, files):
+        self.files, self.copies, self.puts = files, [], {}
+
+    def get_object(self, Bucket, Key):
+        body = self.files[Key]
+
+        class Body:
+            def read(self_inner):
+                return body.encode()
+        return {"Body": Body()}
+
+    def put_object(self, Bucket, Key, Body, ContentType):
+        self.puts[Key] = Body
+
+    def copy_object(self, Bucket, Key, CopySource, **kwargs):
+        self.copies.append((CopySource["Key"], Key))
+
+
+class FakeTable:
+    def __init__(self):
+        self.updates = []
+
+    def update_item(self, **kwargs):
+        self.updates.append(kwargs)
+
+
+def spanish_transcribe_json(code="es-ES"):
+    return json.dumps({"results": {"language_code": code,
+                                   "transcripts": [{"transcript": "La partería salva vidas."}],
+                                   "audio_segments": [{"start_time": "1.0", "transcript": "La partería salva vidas."}]}})
+
+
+def test_spoken_language_is_read_from_transcribe_and_falls_back_to_english():
+    pt = load("prepare_transcript")
+    assert pt.spoken_language({"results": {"language_code": "es-US"}}) == "es"
+    assert pt.spoken_language({"results": {"language_code": "el-GR"}}) == "el"
+    assert pt.spoken_language({"results": {}}) == "en"                        # older jobs: no code
+    assert pt.spoken_language({"results": {"language_code": "pt-BR"}}) == "en"  # not a StreamDojo language
+
+
+def test_spanish_film_gets_spanish_subtitles_and_four_translation_targets():
+    pt = load("prepare_transcript")
+    s3, table = FakeS3({"processed/v1/transcript/streamdojo-v1.json": spanish_transcribe_json()}), FakeTable()
+    pt._s3, pt._table = s3, table
+    result = pt.handler({"videoId": "v1"}, None)
+    assert result["sourceLang"] == "es" and result["targets"] == ["en", "fr", "it", "el"]
+    assert s3.copies == [("processed/v1/transcript/streamdojo-v1.vtt", "processed/v1/transcript/subtitles.es.vtt")]
+    assert json.loads(s3.puts["processed/v1/transcript/clean.json"])["language"] == "es"
+    values = table.updates[0]["ExpressionAttributeValues"]
+    assert values[":lang"] == {"es"} and values[":src"] == "es"
+
+
+def test_translation_uses_the_spoken_language_as_source():
+    tr = load("translate_subtitles")
+    s3, table, calls = FakeS3({"processed/v1/transcript/subtitles.es.vtt": VTT}), FakeTable(), []
+
+    class FakeTranslate:
+        def translate_text(self, Text, SourceLanguageCode, TargetLanguageCode):
+            calls.append((SourceLanguageCode, TargetLanguageCode))
+            return {"TranslatedText": f"[{TargetLanguageCode}] {Text}"}
+
+    tr._s3, tr._table, tr._translate = s3, table, FakeTranslate()
+    result = tr.handler({"videoId": "v1", "lang": "en", "sourceLang": "es"}, None)
+    assert result["ok"] is True and result["key"] == "processed/v1/transcript/subtitles.en.vtt"
+    assert set(calls) == {("es", "en")}                     # Spanish -> English, never via English
+    assert "[en] Origin Access Control" in s3.puts["processed/v1/transcript/subtitles.en.vtt"].decode()
+
+
+def test_clipsensei_writes_in_english_whatever_the_spoken_language():
+    go = load("generate_objectives")
+    assert "Always write everything you\nproduce in British English" in go.SYSTEM_PROMPT

@@ -40,6 +40,8 @@ only if the lesson genuinely teaches fewer distinct ideas - never pad with weak 
 - prompts: exactly 3 different open questions testing the same idea in different ways
   (for example "Why ...?", "What would happen if ...?", "Explain to a colleague ..."). Never multiple choice or yes/no.
 Also suggest a clear lesson title (at most 8 words) that says what the lesson actually teaches.
+The transcript may be in any language (English, French, Spanish, Italian or Greek). Always write everything you
+produce in British English, translating the ideas faithfully; the timestamp still comes from the transcript.
 Use only what the transcript says. Save the result with the save_objectives tool."""
 
 OBJECTIVE_SCHEMA = {

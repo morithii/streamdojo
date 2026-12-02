@@ -75,3 +75,13 @@ def test_unpublished_lessons_are_hidden_and_signed_out_users_refused():
     m = setup()
     assert m.handler(event("/catalogue/{videoId}", {"videoId": "v0"}), None)["statusCode"] == 404
     assert m.handler(event("/catalogue", groups=""), None)["statusCode"] == 403
+
+
+def test_the_spoken_language_subtitles_are_labelled_original():
+    m = load("catalogue")
+    spanish = lesson("v9", "cdn", subtitleLanguages={"en", "es", "fr"}, sourceLanguage="es")
+    m._tables = {"app": FakeTable([spanish])}
+    body = json.loads(m.handler(event("/catalogue/{videoId}", {"videoId": "v9"}), None)["body"])
+    labels = {s["lang"]: s["label"] for s in body["subtitles"]}
+    assert labels["es"].endswith("(original)") and not labels["en"].endswith("(original)")
+    assert body["subtitles"][0]["lang"] == "en"               # English still first for the player default

@@ -413,11 +413,20 @@
     },
     "StartTranscription": {
       "Type": "Task",
-      "Comment": "Speech-to-text on the audio-only file, with English WebVTT subtitles",
+      "Comment": "Speech-to-text on the audio-only file. Transcribe detects the spoken language (one of the 5 StreamDojo languages) and writes WebVTT subtitles in that language",
       "Resource": "arn:aws:states:::aws-sdk:transcribe:startTranscriptionJob",
       "Parameters": {
         "TranscriptionJobName.$": "States.Format('streamdojo-{}', $.videoId)",
-        "LanguageCode": "en-GB",
+        "IdentifyLanguage": true,
+        "LanguageOptions": [
+          "en-GB",
+          "en-US",
+          "es-ES",
+          "es-US",
+          "fr-FR",
+          "it-IT",
+          "el-GR"
+        ],
         "Media": {
           "MediaFileUri.$": "States.Format('s3://${ProcessedBucketName}/processed/{}/audio.m4a', $.videoId)"
         },
@@ -487,7 +496,7 @@
     },
     "PrepareTranscript": {
       "Type": "Task",
-      "Comment": "Clean transcript for ClipSensei + English subtitles; captionStatus = TRANSCRIBED",
+      "Comment": "Clean transcript for ClipSensei + subtitles in the spoken language; returns the source language and the languages to translate into",
       "Resource": "arn:aws:states:::lambda:invoke",
       "Parameters": {
         "FunctionName": "${PrepareTranscriptFunctionArn}",
@@ -495,7 +504,7 @@
           "videoId.$": "$.videoId"
         }
       },
-      "ResultPath": null,
+      "ResultPath": "$.transcript",
       "Retry": [
         {
           "ErrorEquals": [
@@ -518,26 +527,20 @@
           "Next": "MarkCaptionsFailed"
         }
       ],
-      "Next": "MarkTranslating"
-    },
-    "SetLanguages": {
-      "Type": "Pass",
-      "Result": [
-        "fr",
-        "es",
-        "it",
-        "el"
-      ],
-      "ResultPath": "$.languages",
-      "Next": "TranslateAll"
+      "Next": "MarkTranslating",
+      "ResultSelector": {
+        "sourceLang.$": "$.Payload.sourceLang",
+        "languages.$": "$.Payload.targets"
+      }
     },
     "TranslateAll": {
       "Type": "Map",
-      "Comment": "One translation per language, all four at the same time",
-      "ItemsPath": "$.languages",
+      "Comment": "One translation per language, from the spoken language into the other four, all at the same time",
+      "ItemsPath": "$.transcript.languages",
       "MaxConcurrency": 4,
       "ItemSelector": {
         "videoId.$": "$.videoId",
+        "sourceLang.$": "$.transcript.sourceLang",
         "lang.$": "$$.Map.Item.Value"
       },
       "ItemProcessor": {
@@ -591,7 +594,7 @@
     },
     "MarkCaptionsReady": {
       "Type": "Task",
-      "Comment": "READY only if all 5 languages exist (en + 4); otherwise PARTIAL",
+      "Comment": "READY only if all 5 languages exist (spoken language + 4 translations); otherwise PARTIAL",
       "Resource": "arn:aws:states:::dynamodb:updateItem",
       "Parameters": {
         "TableName": "${AppTableName}",
@@ -909,10 +912,10 @@
             "States.ALL"
           ],
           "ResultPath": "$.markerError",
-          "Next": "SetLanguages"
+          "Next": "TranslateAll"
         }
       ],
-      "Next": "SetLanguages"
+      "Next": "TranslateAll"
     },
     "MarkDrafting": {
       "Type": "Task",

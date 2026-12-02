@@ -49,9 +49,23 @@ def test_caption_failures_never_mark_the_video_failed():
 
 
 def test_translates_four_languages_in_parallel():
-    assert STATES["SetLanguages"]["Result"] == ["fr", "es", "it", "el"]
-    assert STATES["TranslateAll"]["Type"] == "Map"
-    assert STATES["TranslateAll"]["MaxConcurrency"] == 4
+    translate = STATES["TranslateAll"]
+    assert translate["Type"] == "Map" and translate["MaxConcurrency"] == 4
+    # the four languages come from PrepareTranscript: every StreamDojo language except the spoken one
+    assert translate["ItemsPath"] == "$.transcript.languages"
+    assert translate["ItemSelector"]["sourceLang.$"] == "$.transcript.sourceLang"
+    assert "SetLanguages" not in STATES
+
+
+def test_transcribe_detects_the_spoken_language_instead_of_assuming_english():
+    params = STATES["StartTranscription"]["Parameters"]
+    assert "LanguageCode" not in params and params["IdentifyLanguage"] is True
+    # restricted to the five StreamDojo languages so a Spanish film is never forced into English
+    assert {code.split("-")[0] for code in params["LanguageOptions"]} == {"en", "fr", "es", "it", "el"}
+    assert params["Subtitles"]["Formats"] == ["vtt"]
+    prep = STATES["PrepareTranscript"]
+    assert prep["ResultPath"] == "$.transcript"
+    assert prep["ResultSelector"] == {"sourceLang.$": "$.Payload.sourceLang", "languages.$": "$.Payload.targets"}
 
 
 
@@ -103,5 +117,5 @@ def test_every_stage_is_timestamped_for_the_creators_tracker():
 
 
 def test_progress_markers_can_never_block_a_lesson():
-    for state, nxt in (("MarkTranslating", "SetLanguages"), ("MarkDrafting", "GenerateObjectives")):
+    for state, nxt in (("MarkTranslating", "TranslateAll"), ("MarkDrafting", "GenerateObjectives")):
         assert STATES[state]["Catch"][0]["Next"] == nxt and STATES[state]["Next"] == nxt
