@@ -226,7 +226,7 @@ def test_edit_is_validated():
 
 def test_number_of_ideas_scales_with_lesson_length():
     gen = load("generate_objectives")
-    assert [gen.ideas_to_aim_for(m) for m in (1, 2, 5, 9, 15, 40)] == [1, 1, 2, 3, 5, 5]
+    assert [gen.ideas_to_aim_for(m) for m in (1, 2, 6, 9, 15, 40)] == [1, 1, 3, 4, 5, 5]   # 6-min film -> 3
     assert gen.lesson_minutes({"segments": [{"start": "00:05"}, {"start": "12:30"}]}) == 12.5
 
 

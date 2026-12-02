@@ -28,7 +28,7 @@ KEYS_TABLE_NAME = os.environ.get("KEYS_TABLE_NAME", "")
 MEDIA_BUCKET = os.environ.get("MEDIA_BUCKET", "")
 MODEL_ID = os.environ.get("MODEL_ID", "")
 MAX_OBJECTIVES = 5                        # the most ideas ClipSensei will draft for one lesson
-MINUTES_PER_IDEA = 3                      # roughly one key idea per 3 minutes of video
+MINUTES_PER_IDEA = 2                      # roughly one key idea per 2 minutes of video (a 6-min film -> 3)
 MAX_TRANSCRIPT_CHARS = 120_000            # about an hour of speech; keeps cost predictable
 TIMESTAMP = re.compile(r"^\d{1,3}:\d{2}$")
 MAX_SENSITIVE_MOMENTS = 8
@@ -233,7 +233,7 @@ def lesson_minutes(clean):
 
 
 def ideas_to_aim_for(minutes):
-    """2-min clip -> 1, 9-min lesson -> 3, 20-min lesson -> 5 (the maximum)."""
+    """2-min clip -> 1, 6-min film -> 3, 9-min lesson -> 4, 10+ min -> 5 (the maximum)."""
     return max(1, min(MAX_OBJECTIVES, round(minutes / MINUTES_PER_IDEA)))
 
 
