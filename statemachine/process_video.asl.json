@@ -413,33 +413,28 @@
     },
     "StartTranscription": {
       "Type": "Task",
-      "Comment": "Speech-to-text on the audio-only file. Transcribe detects the spoken language (one of the 5 StreamDojo languages) and writes WebVTT subtitles in that language",
-      "Resource": "arn:aws:states:::aws-sdk:transcribe:startTranscriptionJob",
+      "Comment": "Starts Transcribe via a Lambda: the spoken language is detected automatically and the educators' READY custom vocabularies are attached",
+      "Resource": "arn:aws:states:::lambda:invoke",
       "Parameters": {
-        "TranscriptionJobName.$": "States.Format('streamdojo-{}', $.videoId)",
-        "IdentifyLanguage": true,
-        "LanguageOptions": [
-          "en-GB",
-          "en-US",
-          "es-ES",
-          "es-US",
-          "fr-FR",
-          "it-IT",
-          "el-GR"
-        ],
-        "Media": {
-          "MediaFileUri.$": "States.Format('s3://${ProcessedBucketName}/processed/{}/audio.m4a', $.videoId)"
-        },
-        "OutputBucketName": "${ProcessedBucketName}",
-        "OutputKey.$": "States.Format('processed/{}/transcript/', $.videoId)",
-        "Subtitles": {
-          "Formats": [
-            "vtt"
-          ],
-          "OutputStartIndex": 1
+        "FunctionName": "${StartTranscriptionFunctionArn}",
+        "Payload": {
+          "videoId.$": "$.videoId"
         }
       },
       "ResultPath": null,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 2,
+          "MaxAttempts": 3,
+          "BackoffRate": 2
+        }
+      ],
       "Catch": [
         {
           "ErrorEquals": [

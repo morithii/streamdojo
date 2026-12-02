@@ -534,6 +534,7 @@ Resources:
         AppTableName: !Ref AppTable
         ProcessedBucketName: !Ref ProcessedBucket
         MediaConvertRoleArn: !GetAtt MediaConvertRole.Arn
+        StartTranscriptionFunctionArn: !GetAtt StartTranscriptionFunction.Arn
         PrepareTranscriptFunctionArn: !GetAtt PrepareTranscriptFunction.Arn
         TranslateSubtitlesFunctionArn: !GetAtt TranslateSubtitlesFunction.Arn
         GenerateObjectivesFunctionArn: !GetAtt GenerateObjectivesFunction.Arn
@@ -594,22 +595,15 @@ Resources:
                 - xray:GetSamplingRules
                 - xray:GetSamplingTargets
               Resource: "*"
-            - Sid: RunTranscribeJobs        # Transcribe job ARNs aren't known in advance
+            - Sid: CheckTranscribeJobs      # the job is STARTED by StartTranscriptionFunction; the workflow only polls it
               Effect: Allow
-              Action:
-                - transcribe:StartTranscriptionJob
-                - transcribe:GetTranscriptionJob
-              Resource: "*"
-            - Sid: TranscribeReadsAudioWritesTranscript   # Transcribe acts with the caller's S3 permissions
-              Effect: Allow
-              Action:
-                - s3:GetObject
-                - s3:PutObject
-              Resource: !Sub ${ProcessedBucket.Arn}/processed/*
+              Action: transcribe:GetTranscriptionJob
+              Resource: "*"                 # Transcribe job ARNs aren't known in advance
             - Sid: InvokeCaptionFunctions
               Effect: Allow
               Action: lambda:InvokeFunction
               Resource:
+                - !GetAtt StartTranscriptionFunction.Arn
                 - !GetAtt PrepareTranscriptFunction.Arn
                 - !GetAtt TranslateSubtitlesFunction.Arn
                 - !GetAtt GenerateObjectivesFunction.Arn
@@ -647,6 +641,36 @@ Resources:
   # ===========================================================================
 
   # Cleans Transcribe's output for ClipSensei and publishes the subtitles in the spoken language
+  StartTranscriptionFunction:
+    # Starts Transcribe (language detected automatically) and attaches the educators' custom
+    # vocabularies - only those that are READY, so a half-built vocabulary can't break subtitles
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub streamdojo-${Environment}-start-transcription
+      CodeUri: src/start_transcription/
+      Handler: app.handler
+      Timeout: 30
+      Environment:
+        Variables:
+          MEDIA_BUCKET: !Ref ProcessedBucket
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Sid: StartTranscribeJobs      # Transcribe job ARNs aren't known in advance
+              Effect: Allow
+              Action: transcribe:StartTranscriptionJob
+              Resource: "*"
+            - Sid: CheckStreamDojoVocabularies
+              Effect: Allow
+              Action: transcribe:GetVocabulary
+              Resource: !Sub arn:${AWS::Partition}:transcribe:${AWS::Region}:${AWS::AccountId}:vocabulary/streamdojo-${Environment}-*
+            - Sid: TranscribeReadsAudioWritesTranscript   # Transcribe acts with the caller's S3 permissions
+              Effect: Allow
+              Action:
+                - s3:GetObject
+                - s3:PutObject
+              Resource: !Sub ${ProcessedBucket.Arn}/processed/*
+
   PrepareTranscriptFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -845,7 +869,27 @@ Resources:
                 - dynamodb:PutItem        # Step 16c: an educator adds an objective (with its answer key)
                 - dynamodb:DeleteItem     # Step 16c: ...or removes a draft one
               Resource: !GetAtt AnswerKeysTable.Arn
+            - Sid: ManageCustomVocabularies   # only StreamDojo's own vocabularies, by name
+              Effect: Allow
+              Action:
+                - transcribe:CreateVocabulary
+                - transcribe:UpdateVocabulary
+                - transcribe:GetVocabulary
+                - transcribe:DeleteVocabulary
+              Resource: !Sub arn:${AWS::Partition}:transcribe:${AWS::Region}:${AWS::AccountId}:vocabulary/streamdojo-${Environment}-*
       Events:
+        GetVocabulary:
+          Type: Api
+          Properties:
+            RestApiId: !Ref StreamDojoApi
+            Path: /vocabulary
+            Method: get
+        SaveVocabulary:
+          Type: Api
+          Properties:
+            RestApiId: !Ref StreamDojoApi
+            Path: /vocabulary/{lang}
+            Method: put
         RejectLesson:
           Type: Api
           Properties:

@@ -336,6 +336,84 @@ def reject(video_id, body, user_id):
     return response(200, {"message": "Rejected", "videoId": video_id})
 
 
+# ---------------------------------------------------------------------------
+# Custom vocabulary for Amazon Transcribe: words it would otherwise mishear
+# (partería, Tomaseca, Buenaventura...). One list per StreamDojo language; each list becomes one
+# Transcribe vocabulary per regional variant, because Transcribe needs a language code per vocabulary.
+# ---------------------------------------------------------------------------
+VOCAB_DIALECTS = {"en": ["en-GB", "en-US"], "es": ["es-ES", "es-US"], "fr": ["fr-FR"], "it": ["it-IT"], "el": ["el-GR"]}
+MAX_TERMS = 300
+# Letters in any alphabet (no digits), joined by hyphens, apostrophes or full stops: "Buenaventura",
+# "los-de-allá", "O'Neill", "A.W.S." - characters Transcribe rejects would fail the whole vocabulary
+TERM = re.compile(r"^[^\W\d_]+(?:[-'.][^\W\d_]+)*\.?$")
+
+
+def vocabulary_name(dialect):
+    return f"streamdojo-{os.environ.get('ENVIRONMENT', 'dev')}-{dialect}"
+
+
+def clean_terms(raw):
+    """Return (terms, error). Spaces become hyphens (Transcribe's way of writing a phrase)."""
+    if not isinstance(raw, list) or len(raw) > MAX_TERMS:
+        return None, f"terms must be a list of up to {MAX_TERMS} words or phrases"
+    terms, seen = [], set()
+    for item in raw:
+        term = re.sub(r"\s+", "-", str(item).strip())
+        if not term:
+            continue
+        if len(term) > 256 or not TERM.match(term):
+            return None, f"“{item}” can only contain letters, spaces, hyphens, apostrophes and full stops (spell numbers out)"
+        if term.lower() not in seen:
+            seen.add(term.lower())
+            terms.append(term)
+    return terms, None
+
+
+def vocabulary_state(dialect):
+    try:
+        found = client("transcribe").get_vocabulary(VocabularyName=vocabulary_name(dialect))
+        return {"dialect": dialect, "state": found["VocabularyState"], "reason": found.get("FailureReason")}
+    except Exception:                                # noqa: BLE001 - NotFound: never saved for this language
+        return {"dialect": dialect, "state": "NONE", "reason": None}
+
+
+def get_vocabulary():
+    saved = {item["SK"].split("#", 1)[1]: item for item in
+             table(TABLE_NAME).query(KeyConditionExpression=Key("PK").eq("VOCAB"))["Items"] if item["SK"].startswith("LANG#")}
+    languages = [{"lang": lang, "label": LANGUAGE_NAMES.get(lang, lang),
+                  "terms": [t.replace("-", " ") for t in saved.get(lang, {}).get("terms", [])],
+                  "updatedAt": saved.get(lang, {}).get("updatedAt"),
+                  "vocabularies": [vocabulary_state(d) for d in dialects]}
+                 for lang, dialects in VOCAB_DIALECTS.items()]
+    return response(200, {"languages": languages})
+
+
+def save_vocabulary(lang, body, user_id):
+    if lang not in VOCAB_DIALECTS:
+        return response(400, {"message": "language must be one of " + ", ".join(VOCAB_DIALECTS)})
+    terms, error = clean_terms(body.get("terms"))
+    if error:
+        return response(400, {"message": error})
+    transcribe = client("transcribe")
+    for dialect in VOCAB_DIALECTS[lang]:
+        name, state = vocabulary_name(dialect), vocabulary_state(dialect)["state"]
+        if not terms:                                # an empty list removes the vocabulary
+            if state != "NONE":
+                transcribe.delete_vocabulary(VocabularyName=name)
+            continue
+        if state == "PENDING":
+            return response(409, {"message": "The last change is still being applied - try again in a few minutes."})
+        call = transcribe.create_vocabulary if state == "NONE" else transcribe.update_vocabulary
+        call(VocabularyName=name, LanguageCode=dialect, Phrases=terms)
+    key = {"PK": "VOCAB", "SK": f"LANG#{lang}"}
+    if terms:
+        table(TABLE_NAME).put_item(Item={**key, "terms": terms, "updatedBy": user_id, "updatedAt": now()})
+    else:
+        table(TABLE_NAME).delete_item(Key=key)
+    return response(200, {"message": "Saved - Transcribe takes a few minutes to get it ready.", "lang": lang,
+                          "terms": [t.replace("-", " ") for t in terms]})
+
+
 def handler(event, context):
     user_id, groups = caller(event)
     if "educators" not in groups:
@@ -346,6 +424,10 @@ def handler(event, context):
     except json.JSONDecodeError:
         return response(400, {"message": "Body must be valid JSON"})
 
+    if route == "GET /vocabulary":
+        return get_vocabulary()
+    if route == "PUT /vocabulary/{lang}":
+        return save_vocabulary(params["lang"], body, user_id)
     if route == "GET /lessons":
         return list_drafts()
     if route == "GET /lessons/{videoId}/objectives":

@@ -1,0 +1,65 @@
+"""StartTranscription - starts the Amazon Transcribe job for one lesson.
+
+Transcribe detects the spoken language itself (one of StreamDojo's 5 languages, in 7 regional
+variants) and writes WebVTT subtitles. If educators have saved a custom vocabulary for a language
+(names like "partería" or "Tomaseca" that Transcribe would otherwise mishear), it is attached -
+but ONLY if that vocabulary is READY. A vocabulary that is still being built, or that failed,
+is skipped, so it can never stop a video getting subtitles.
+"""
+import json
+import os
+
+import boto3
+
+MEDIA_BUCKET = os.environ.get("MEDIA_BUCKET", "")
+ENVIRONMENT = os.environ.get("ENVIRONMENT", "dev")
+LANGUAGE_OPTIONS = ["en-GB", "en-US", "es-ES", "es-US", "fr-FR", "it-IT", "el-GR"]
+
+_clients = {}
+
+
+def transcribe():
+    if "transcribe" not in _clients:
+        _clients["transcribe"] = boto3.client("transcribe")
+    return _clients["transcribe"]
+
+
+def vocabulary_name(dialect):
+    """es-ES -> streamdojo-dev-es-ES (the educator API creates them with the same names)."""
+    return f"streamdojo-{ENVIRONMENT}-{dialect}"
+
+
+def ready_vocabularies():
+    """{"es-ES": {"VocabularyName": ...}, ...} for every vocabulary that exists and is READY."""
+    settings = {}
+    for dialect in LANGUAGE_OPTIONS:
+        name = vocabulary_name(dialect)
+        try:
+            if transcribe().get_vocabulary(VocabularyName=name)["VocabularyState"] == "READY":
+                settings[dialect] = {"VocabularyName": name}
+        except Exception:                        # noqa: BLE001 - not created yet (or no access): just skip it
+            continue
+    return settings
+
+
+def job_request(video_id, vocabularies):
+    request = {
+        "TranscriptionJobName": f"streamdojo-{video_id}",
+        "IdentifyLanguage": True,
+        "LanguageOptions": LANGUAGE_OPTIONS,
+        "Media": {"MediaFileUri": f"s3://{MEDIA_BUCKET}/processed/{video_id}/audio.m4a"},
+        "OutputBucketName": MEDIA_BUCKET,
+        "OutputKey": f"processed/{video_id}/transcript/",
+        "Subtitles": {"Formats": ["vtt"], "OutputStartIndex": 1},
+    }
+    if vocabularies:                             # only send it when there is something to send
+        request["LanguageIdSettings"] = vocabularies
+    return request
+
+
+def handler(event, context):
+    video_id = event["videoId"]
+    vocabularies = ready_vocabularies()
+    transcribe().start_transcription_job(**job_request(video_id, vocabularies))
+    print(json.dumps({"message": "transcription started", "videoId": video_id, "vocabularies": sorted(vocabularies)}))
+    return {"videoId": video_id, "vocabularies": sorted(vocabularies)}

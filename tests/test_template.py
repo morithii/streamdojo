@@ -261,3 +261,21 @@ def test_delete_route_and_cleanup_permissions_are_narrow():
     assert "dynamodb:Scan" not in str(cleanup)                                              # targeted deletes, no scans
     rule = resources["CleanupFunction"]["Properties"]["Events"]["LessonDeleted"]["Properties"]
     assert rule["Pattern"]["detail-type"] == ["LessonDeleted"] and rule["DeadLetterConfig"]["Type"] == "SQS"
+
+
+def test_vocabulary_permissions_are_limited_to_streamdojo_vocabularies():
+    resources = load_template()["Resources"]
+
+    def statements(name):
+        return resources[name]["Properties"]["Policies"][0]["Statement"]
+
+    starter = statements("StartTranscriptionFunction")
+    assert {s["Sid"] for s in starter} == {"StartTranscribeJobs", "CheckStreamDojoVocabularies", "TranscribeReadsAudioWritesTranscript"}
+    vocab = next(s for s in starter if s["Sid"] == "CheckStreamDojoVocabularies")
+    assert vocab["Action"] == "transcribe:GetVocabulary" and "vocabulary/streamdojo-${Environment}-*" in vocab["Resource"]["Fn::Sub"]
+    manage = next(s for s in statements("EducatorFunction") if s["Sid"] == "ManageCustomVocabularies")
+    assert "vocabulary/streamdojo-${Environment}-*" in manage["Resource"]["Fn::Sub"]
+    # the workflow no longer starts jobs itself - it only polls them and invokes the starter
+    workflow = statements("ProcessVideoStateMachine")
+    actions = [a for s in workflow for a in ([s["Action"]] if isinstance(s["Action"], str) else s["Action"])]
+    assert "transcribe:StartTranscriptionJob" not in actions and "transcribe:GetTranscriptionJob" in actions

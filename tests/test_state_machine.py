@@ -57,12 +57,13 @@ def test_translates_four_languages_in_parallel():
     assert "SetLanguages" not in STATES
 
 
-def test_transcribe_detects_the_spoken_language_instead_of_assuming_english():
-    params = STATES["StartTranscription"]["Parameters"]
-    assert "LanguageCode" not in params and params["IdentifyLanguage"] is True
-    # restricted to the five StreamDojo languages so a Spanish film is never forced into English
-    assert {code.split("-")[0] for code in params["LanguageOptions"]} == {"en", "fr", "es", "it", "el"}
-    assert params["Subtitles"]["Formats"] == ["vtt"]
+def test_transcription_is_started_by_a_lambda_that_can_attach_vocabularies():
+    # The job's settings (language detection, READY custom vocabularies) are built in
+    # src/start_transcription - see tests/test_custom_vocabulary.py
+    start = STATES["StartTranscription"]
+    assert start["Resource"] == "arn:aws:states:::lambda:invoke"
+    assert start["Parameters"]["FunctionName"] == "${StartTranscriptionFunctionArn}"
+    assert start["Next"] == "WaitForTranscription"
     prep = STATES["PrepareTranscript"]
     assert prep["ResultPath"] == "$.transcript"
     assert prep["ResultSelector"] == {"sourceLang.$": "$.Payload.sourceLang", "languages.$": "$.Payload.targets"}

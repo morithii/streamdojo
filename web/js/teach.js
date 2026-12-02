@@ -5,6 +5,7 @@
 //   #/teach/review/<id>        WATCH the lesson, edit ClipSensei's objectives, publish or reject
 //   #/teach/insights/<id>      what's sticking, what isn't, who needs help (+ ClipSensei's note)
 //   #/teach/leaderboard/<topic> the class for one course, ranked by dojo points (see leaderboard.js)
+//   #/teach/vocabulary         words Transcribe should recognise (names, places, specialist terms)
 //
 // The educator sees the answer keys here; learners never can (separate table, separate IAM).
 // =============================================================================
@@ -31,6 +32,8 @@ export async function renderTeach(app) {
           el("p", { className: "eyebrow" }, "Educator"),
           el("h1", {}, "Your dojo"),
           el("a", { className: "btn ghost", href: "#/teach/leaderboard" }, "🏆 Leaderboard"),
+          " ",
+          el("a", { className: "btn ghost", href: "#/teach/vocabulary" }, "📖 Vocabulary"),
         ),
         sensei(drafts.length
           ? `${drafts.length} lesson${drafts.length === 1 ? "" : "s"} waiting for your review. I drafted the questions - you have the final say.`
@@ -461,6 +464,60 @@ export async function renderInsights(app, videoId) {
               ))),
           )
         : el("p", { className: "meta" }, "No learner has practised this lesson yet."),
+    ),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Custom vocabulary: words Amazon Transcribe should recognise in each language
+// ---------------------------------------------------------------------------
+const VOCAB_STATE = {
+  READY: ["good", "✓ in use"],
+  PENDING: ["busy", "being prepared - a few minutes"],
+  FAILED: ["bad", "couldn't be used"],
+  NONE: ["", "no words yet"],
+};
+
+function vocabularyCard(language, reload) {
+  const box = el("textarea", { rows: 6, value: (language.terms || []).join("\n"),
+                               ariaLabel: `${language.label} words`, placeholder: "One word or phrase per line" });
+  const status = el("span", { className: "status", role: "status" });
+  const save = async () => {
+    status.textContent = "Saving…";
+    const terms = box.value.split("\n").map((t) => t.trim()).filter(Boolean);
+    try {
+      const result = await api(`/vocabulary/${enc(language.lang)}`, { method: "PUT", body: { terms } });
+      status.textContent = result.message;
+      setTimeout(reload, 1500);
+    } catch (error) {
+      status.textContent = error.message;
+    }
+  };
+  return el("article", { className: "vocab-card" },
+    el("h2", {}, language.label, " ",
+      ...language.vocabularies.map((v) => {
+        const [tone, text] = VOCAB_STATE[v.state] || ["", v.state.toLowerCase()];
+        return el("span", { className: `tag ${tone}`, title: v.reason || "" }, `${v.dialect}: ${text}`);
+      })),
+    ...language.vocabularies.filter((v) => v.state === "FAILED" && v.reason)
+      .map((v) => el("p", { className: "meta" }, `${v.dialect}: ${v.reason}`)),
+    box,
+    el("div", { className: "row-input" }, el("button", { className: "btn ghost", onclick: save }, "Save words"), status),
+  );
+}
+
+export async function renderVocabulary(app) {
+  const { languages } = await api("/vocabulary");
+  const reload = () => renderVocabulary(app);
+  app.replaceChildren(
+    el("section", { className: "teach" },
+      el("a", { className: "back", href: "#/teach" }, "← Educator dashboard"),
+      el("p", { className: "eyebrow" }, "Educator"),
+      el("h1", {}, "Vocabulary"),
+      sensei("Add names, places and specialist words my transcriber might mishear - like partería, Tomaseca or Buenaventura. They help every new upload in that language."),
+      el("p", { className: "meta" }, "One word or phrase per line. Letters only - spell numbers out (\"twenty twenty\", not 2020). ",
+        "Changes take a few minutes and apply to new uploads; use them on older lessons by processing them again."),
+      el("div", { className: "vocab-grid" }, ...languages.map((language) => vocabularyCard(language, reload))),
     ),
   );
 }

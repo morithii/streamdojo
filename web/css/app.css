@@ -550,3 +550,9 @@ a.btn { display: inline-block; text-decoration: none; margin-top: 1rem; }
 .reflect-edit .stack input { width: 100%; }
 .reflect { margin: 1rem 0; padding: 1rem 1.2rem; border-left: 4px solid var(--accent, #4fd1c5); background: var(--panel); border-radius: var(--radius); }
 .reflect ul { margin: 0.4rem 0 0; padding-left: 1.2rem; display: grid; gap: 0.35rem; }
+
+/* Educator vocabulary page: one card per language */
+.vocab-grid { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); margin-top: 1rem; }
+.vocab-card { background: var(--panel); border-radius: var(--radius); padding: 1rem 1.2rem; }
+.vocab-card h2 { font-size: 1.1rem; display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
+.vocab-card textarea { width: 100%; margin: 0.5rem 0; font: inherit; }
