@@ -85,3 +85,14 @@ def test_the_spoken_language_subtitles_are_labelled_original():
     labels = {s["lang"]: s["label"] for s in body["subtitles"]}
     assert labels["es"].endswith("(original)") and not labels["en"].endswith("(original)")
     assert body["subtitles"][0]["lang"] == "en"               # English still first for the player default
+
+
+def test_learners_get_reflection_questions_but_never_teacher_notes():
+    m = load("catalogue")
+    item = lesson("v8", "cdn", reflectionQuestions=["Would you do this job?"],
+                  teacherNotes={"suggestedAge": "11+", "sensitiveMoments": [{"timestamp": "02:31", "topic": "Alcohol"}]})
+    m._tables = {"app": FakeTable([item])}
+    raw = m.handler(event("/catalogue/{videoId}", {"videoId": "v8"}), None)["body"]
+    body = json.loads(raw)
+    assert body["reflectionQuestions"] == ["Would you do this job?"]
+    assert "teacherNotes" not in body and "Alcohol" not in raw

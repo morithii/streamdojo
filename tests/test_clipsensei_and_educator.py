@@ -318,3 +318,85 @@ def test_reject_needs_a_reason_leaves_the_queue_and_tells_the_creator():
     (sent,) = edu._clients["events"].sent
     assert sent["DetailType"] == "LessonRejected" and json.loads(sent["Detail"])["creatorSub"] == "c1"
 
+
+
+# ---- ClipSensei declines an unusable transcript, drafts teacher notes and reflection questions ----
+
+UNUSABLE = {"transcriptUsable": False, "objectives": [GOOD["objectives"][0]],     # objectives must be ignored
+            "unusableReason": "Most of the transcript is one phrase repeated - the audio may be music or the wrong language.",
+            "teacherNotes": {"suggestedAge": "Any", "context": "x", "sensitiveMoments": []},
+            "reflectionQuestions": ["What did you think?"]}
+EXTRAS = {**GOOD, "transcriptUsable": True,
+          "teacherNotes": {"suggestedAge": "Ages 11+ (KS3 and above)",
+                           "context": "María is a traditional midwife in Buenaventura, Colombia.",
+                           "sensitiveMoments": [
+                               {"timestamp": "02:31", "topic": "Alcohol", "note": "She describes a herbal drink made with alcohol."},
+                               {"timestamp": "soon", "topic": "Conflict", "note": "Bad timestamp - dropped, not fatal."}]},
+          "reflectionQuestions": ["Is midwifery a career you would consider? Why or why not?",
+                                  "is midwifery a career you would consider? why or why not?",   # duplicate - dropped
+                                  "What would you ask María?"]}
+
+
+def test_unusable_transcript_gets_a_warning_and_no_objectives():
+    gen, app, keys = setup_generator(UNUSABLE)
+    result = gen.handler({"videoId": "v1"}, None)
+    assert result["objectives"] == 0 and result["transcriptUsable"] is False
+    assert not [k for k in app.items if k[1].startswith("OBJ#")] and not keys.items   # nothing invented
+    lesson = app.items[("VIDEO#v1", "META")]
+    assert lesson["draftWarning"].startswith("Most of the transcript")
+    assert lesson["GSI1PK"] == "DRAFTS" and lesson["objectiveCount"] == 0           # still reaches an educator
+    assert "teacherNotes" not in lesson and "reflectionQuestions" not in lesson and lesson["suggestedTitle"] == ""
+
+
+def test_unusable_without_a_reason_is_retried():
+    no_reason = {"transcriptUsable": False, "objectives": []}
+    gen, _, _ = setup_generator(no_reason, GOOD)
+    assert gen.handler({"videoId": "v1"}, None)["objectives"] == 1
+
+
+def test_usable_draft_with_no_objectives_is_still_invalid():
+    assert "objectives" in setup_generator()[0].validate({"transcriptUsable": True, "objectives": []})
+
+
+def test_teacher_notes_and_reflection_questions_are_cleaned_and_saved():
+    gen, app, _ = setup_generator(EXTRAS)
+    gen.handler({"videoId": "v1"}, None)
+    lesson = app.items[("VIDEO#v1", "META")]
+    notes = lesson["teacherNotes"]
+    assert notes["suggestedAge"] == "Ages 11+ (KS3 and above)"
+    assert [m["topic"] for m in notes["sensitiveMoments"]] == ["Alcohol"]          # bad timestamp dropped
+    assert lesson["reflectionQuestions"] == ["Is midwifery a career you would consider? Why or why not?",
+                                             "What would you ask María?"]
+    assert "draftWarning" not in lesson
+
+
+def test_prompt_asks_for_notes_from_words_only_and_unmarked_reflection():
+    gen = setup_generator()[0]
+    assert "never guess what is shown on screen" in gen.SYSTEM_PROMPT
+    assert "never marked" in gen.SYSTEM_PROMPT and "transcriptUsable to false" in gen.SYSTEM_PROMPT
+
+
+def test_educator_sees_warning_notes_and_reflection_but_cannot_publish_without_objectives():
+    edu, app, _ = setup_educator()
+    app.items[("VIDEO#v1", "META")].update({"draftWarning": "Unclear audio", "teacherNotes": {"suggestedAge": "11+"},
+                                            "reflectionQuestions": ["Why?"]})
+    body = json.loads(edu.handler(educator_event("educators", "GET", "/lessons/{videoId}/objectives", {"videoId": "v1"}), None)["body"])
+    assert body["draftWarning"] == "Unclear audio" and body["teacherNotes"]["suggestedAge"] == "11+"
+    assert body["reflectionQuestions"] == ["Why?"]
+    del app.items[("VIDEO#v1", "OBJ#obj1")]                                          # ClipSensei wrote none
+    res = edu.handler(educator_event("educators", "POST", "/lessons/{videoId}/publish", {"videoId": "v1"}, {"topic": "Midwifery"}), None)
+    assert res["statusCode"] == 409 and json.loads(res["body"])["code"] == "NO_OBJECTIVES"
+
+
+def test_educator_edits_reflection_questions_with_validation():
+    edu, app, _ = setup_educator()
+    route = "/lessons/{videoId}"
+    ok = edu.handler(educator_event("educators", "PUT", route, {"videoId": "v1"},
+                                    {"reflectionQuestions": ["  Would you do this job? Why?  "]}), None)
+    assert ok["statusCode"] == 200
+    assert app.items[("VIDEO#v1", "META")]["reflectionQuestions"] == ["Would you do this job? Why?"]
+    for bad in (["a", "b", "c", "d"], ["Hi"], "not a list"):
+        res = edu.handler(educator_event("educators", "PUT", route, {"videoId": "v1"}, {"reflectionQuestions": bad}), None)
+        assert res["statusCode"] == 400
+    empty = edu.handler(educator_event("educators", "PUT", route, {"videoId": "v1"}, {"reflectionQuestions": []}), None)
+    assert empty["statusCode"] == 200                                                # clearing them is allowed

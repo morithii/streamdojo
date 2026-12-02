@@ -524,3 +524,11 @@ a.btn { display: inline-block; text-decoration: none; margin-top: 1rem; }
 .board .warn { color: var(--partial); font-weight: 700; }
 .board .tag { display: inline-block; margin-left: 0.5rem; font-size: 0.75rem; font-weight: 600; color: var(--muted);
   border: 1px solid var(--line); border-radius: 999px; padding: 0.05rem 0.5rem; }
+
+/* ClipSensei's teacher notes (educators) and reflection questions (learners) */
+.teacher-notes, .reflect-edit { border: 1px solid var(--line, #2a3a55); border-radius: var(--radius); padding: 1rem 1.2rem; margin: 1rem 0; max-width: 860px; background: var(--panel); }
+.teacher-notes h2, .reflect-edit h2, .reflect h2 { font-size: 1.1rem; }
+.teacher-notes h3 { font-size: 1rem; margin: 0.8rem 0 0.4rem; }
+.reflect-edit .stack input { width: 100%; }
+.reflect { margin: 1rem 0; padding: 1rem 1.2rem; border-left: 4px solid var(--accent, #4fd1c5); background: var(--panel); border-radius: var(--radius); }
+.reflect ul { margin: 0.4rem 0 0; padding-left: 1.2rem; display: grid; gap: 0.35rem; }

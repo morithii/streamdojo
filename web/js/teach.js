@@ -41,7 +41,8 @@ export async function renderTeach(app) {
         ? el("div", { className: "teach-list" }, ...drafts.map((d) =>
             el("article", { className: "teach-item" },
               el("div", {},
-                el("h3", {}, d.title || "Untitled lesson", " ", safetyTag(d.moderationStatus)),
+                el("h3", {}, d.title || "Untitled lesson", " ", safetyTag(d.moderationStatus),
+                  d.draftWarning ? el("span", { className: "tag warn" }, "transcript unclear") : null),
                 el("p", { className: "meta" }, `${d.objectiveCount || 0} objective(s) drafted by ClipSensei · subtitles: ${(d.captionStatus || "").toLowerCase() || "–"}`),
               ),
               el("a", { className: "btn", href: `#/teach/review/${enc(d.videoId)}` }, "Review & publish"),
@@ -195,6 +196,69 @@ function safetyPanel(lesson, seek) {
   );
 }
 
+// ---------------------------------------------------------------------------
+// ClipSensei's extras: unusable-transcript warning, teacher notes, reflection questions
+// ---------------------------------------------------------------------------
+// ClipSensei declined to draft: say why, and that a person has to write the objectives
+function draftWarningPanel(lesson) {
+  if (!lesson.draftWarning) return null;
+  return el("section", { className: "safety unchecked", role: "alert" },
+    el("h2", {}, "ClipSensei couldn't draft from this transcript"),
+    el("p", {}, lesson.draftWarning),
+    el("p", { className: "meta" }, "Check the subtitles below. Fix the audio and re-upload, or add the objectives yourself - ",
+      "a lesson needs at least one before it can be published."));
+}
+
+// Notes for the teacher only - learners never receive these
+function teacherNotesPanel(lesson, seek) {
+  const notes = lesson.teacherNotes;
+  if (!notes) return null;
+  const moments = notes.sensitiveMoments || [];
+  return el("section", { className: "teacher-notes" },
+    el("h2", {}, "Teacher notes"),
+    el("p", { className: "meta" }, "Drafted by ClipSensei from what is said in the video - it can't see the picture, so watch it too. Only educators see these."),
+    notes.suggestedAge ? el("p", {}, el("strong", {}, "Suggested age: "), notes.suggestedAge) : null,
+    notes.context ? el("p", {}, el("strong", {}, "Context: "), notes.context) : null,
+    moments.length
+      ? el("div", {},
+          el("h3", {}, `Sensitive moments (${moments.length})`),
+          el("ul", { className: "flags" }, ...moments.map((m) =>
+            el("li", {},
+              el("span", { className: "flag-label" }, m.topic),
+              el("span", { className: "meta" }, m.timestamp),
+              el("span", {}, m.note),
+              seek ? el("button", { type: "button", className: "btn ghost small", onclick: () => seek(m.timestamp) }, "▶ Play from here") : null,
+            ))))
+      : el("p", { className: "meta" }, "No sensitive moments mentioned in what is said."),
+  );
+}
+
+// Open "what do you think?" questions shown under the video - never marked, never scored
+function reflectionEditor(lesson, videoId) {
+  const MAX = 3;
+  const existing = lesson.reflectionQuestions || [];
+  const inputs = Array.from({ length: MAX }, (_, i) =>
+    el("input", { value: existing[i] || "", maxLength: 300, ariaLabel: `Reflection question ${i + 1}`,
+                  placeholder: i === 0 ? "e.g. Is this a job you would consider? Why or why not?" : "Optional" }));
+  const status = el("span", { className: "status", role: "status" });
+  const save = async () => {
+    const questions = inputs.map((input) => input.value.trim()).filter(Boolean);
+    status.textContent = "Saving…";
+    try {
+      await api(`/lessons/${enc(videoId)}`, { method: "PUT", body: { reflectionQuestions: questions } });
+      status.textContent = "Saved.";
+    } catch (error) {
+      status.textContent = error.message;
+    }
+  };
+  return el("section", { className: "reflect-edit" },
+    el("h2", {}, "Reflection questions"),
+    el("p", { className: "meta" }, "Shown to learners under the video to think about or discuss. Not marked, no points. Leave all three empty to show none."),
+    el("div", { className: "stack" }, ...inputs),
+    el("div", { className: "row-input" }, el("button", { className: "btn ghost", onclick: save }, "Save questions"), status),
+  );
+}
+
 export async function renderReview(app, videoId) {
   const lesson = await api(`/lessons/${enc(videoId)}/objectives`);
   const reload = () => renderReview(app, videoId);
@@ -317,13 +381,16 @@ export async function renderReview(app, videoId) {
         el("small", {}, "Leave blank to keep the order lessons were published in. Lower numbers come first.")),
       titleStatus,
       suggestion,
+      draftWarningPanel(lesson),
       safetyPanel(lesson, seek),
       watch,
+      teacherNotesPanel(lesson, seek),
       sensei(isDraft
         ? "I drafted these from the transcript. Check each key idea is a different idea - that's what makes the marking fair."
         : "These are live. Edits apply to the next attempt; learners' schedules are kept."),
       list,
       addButton,
+      reflectionEditor(lesson, videoId),
       el("div", { className: "decision" }, publishPanel, rejectPanel),
       el("section", { className: "danger-zone" },
         el("h2", {}, "Remove this lesson"),

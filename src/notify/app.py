@@ -112,6 +112,8 @@ def describe(detail_type, d):
         return [d["creatorSub"]], f"An educator removed “{title}”.{reason}", "#/create"
     if detail_type == "LessonDraftReady":
         message = f"“{title}” is ready for review - ClipSensei drafted {d.get('objectiveCount', 0)} question(s)."
+        if d.get("transcriptUsable") is False:      # ClipSensei declined rather than invent objectives
+            message = f"“{title}” needs you - ClipSensei couldn't draft from its transcript. Check the subtitles and add objectives."
         if d.get("moderationStatus") == "FLAGGED":
             message = f"⚠ {message} The safety check flagged {d.get('flagCount', 0)} moment(s) - watch them before publishing."
         elif d.get("moderationStatus") == "UNCHECKED":

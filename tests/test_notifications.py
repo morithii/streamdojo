@@ -189,3 +189,10 @@ def test_a_failed_email_still_leaves_the_bell_notification():
     m = emailer(fail=True)
     result = m.handler(event("LessonDraftReady", {"videoId": "v1", "title": "AWS"}), None)
     assert result == {"written": 2, "emailed": 0}
+
+
+def test_educators_are_told_when_clipsensei_could_not_draft():
+    m = notifier()
+    _, message, link = m.describe("LessonDraftReady", {"videoId": "v1", "title": "Maria", "objectiveCount": 0,
+                                                       "transcriptUsable": False})
+    assert "couldn't draft" in message and link == "#/teach/review/v1"

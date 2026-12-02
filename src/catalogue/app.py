@@ -93,7 +93,9 @@ def get_lesson(video_id):
     subtitles = [{"lang": lang, "label": LANGUAGE_NAMES.get(lang, lang) + (" (original)" if lang == spoken else ""),
                   "url": media_url(f"processed/{video_id}/transcript/subtitles.{lang}.vtt")} for lang in languages]
     return response(200, {**card(item), "hlsUrl": media_url(item.get("hlsPath")), "subtitles": subtitles,
-                          "captionStatus": item.get("captionStatus"), "objectiveCount": item.get("objectiveCount")})
+                          "captionStatus": item.get("captionStatus"), "objectiveCount": item.get("objectiveCount"),
+                          # open discussion questions - never marked; teacher notes are NOT sent to learners
+                          "reflectionQuestions": item.get("reflectionQuestions") or []})
 
 
 def handler(event, context):

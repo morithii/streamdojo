@@ -92,7 +92,8 @@ def slug(text):
 def list_drafts():
     result = table(TABLE_NAME).query(IndexName="GSI1", KeyConditionExpression=Key("GSI1PK").eq("DRAFTS"),
                                      ScanIndexForward=True, Limit=50)          # oldest first: a fair queue
-    fields = ["videoId", "title", "createdAt", "captionStatus", "objectivesStatus", "objectiveCount", "moderationStatus"]
+    fields = ["videoId", "title", "createdAt", "captionStatus", "objectivesStatus", "objectiveCount", "moderationStatus",
+              "draftWarning"]
     return response(200, {"lessons": [{f: i.get(f) for f in fields} for i in result.get("Items", [])]})
 
 
@@ -119,6 +120,10 @@ def get_objectives(video_id):
     return response(200, {"videoId": video_id, "title": lesson.get("title"), "suggestedTitle": lesson.get("suggestedTitle"),
                           "position": lesson.get("position"), "topicName": lesson.get("topicName"),
                           "objectivesStatus": lesson.get("objectivesStatus"), "objectives": objectives,
+                          # ClipSensei's extras: a warning if the transcript was unusable, notes for the
+                          # teacher (educators only - never sent to learners) and unmarked reflection questions
+                          "draftWarning": lesson.get("draftWarning"), "teacherNotes": lesson.get("teacherNotes"),
+                          "reflectionQuestions": lesson.get("reflectionQuestions") or [],
                           "hlsUrl": media("hlsPath"), "thumbnailUrl": media("thumbnailPath"),
                           "durationMs": lesson.get("durationMs"), "subtitles": subtitles,
                           # Rekognition safety check: CLEAN / FLAGGED / UNCHECKED, with the flagged moments
@@ -161,7 +166,25 @@ def update_objective(video_id, objective_id, body, user_id):
     return response(200, {"message": "Saved", "objectiveId": objective_id})
 
 
+MAX_REFLECTION_QUESTIONS = 3
+
+
+def save_reflection_questions(video_id, questions, user_id):
+    """Reflection questions are for discussion: 0-3 open questions, never marked or scored."""
+    if not isinstance(questions, list) or len(questions) > MAX_REFLECTION_QUESTIONS \
+            or not all(isinstance(q, str) and 5 <= len(q.strip()) <= 300 for q in questions):
+        return response(400, {"message": f"reflectionQuestions must be up to {MAX_REFLECTION_QUESTIONS} questions of 5-300 characters"})
+    lesson_key = {"PK": f"VIDEO#{video_id}", "SK": "META"}
+    if "Item" not in table(TABLE_NAME).get_item(Key=lesson_key):
+        return response(404, {"message": "Lesson not found"})
+    table(TABLE_NAME).update_item(Key=lesson_key, UpdateExpression="SET reflectionQuestions = :q, editedBy = :u, editedAt = :at",
+                                  ExpressionAttributeValues={":q": [q.strip() for q in questions], ":u": user_id, ":at": now()})
+    return response(200, {"message": "Saved", "reflectionQuestions": [q.strip() for q in questions]})
+
+
 def rename_lesson(video_id, body, user_id):
+    if "reflectionQuestions" in body and "title" not in body and "position" not in body:
+        return save_reflection_questions(video_id, body["reflectionQuestions"], user_id)
     if "position" in body:                          # place in the course curriculum: 1 = first lesson
         position = body["position"]
         if not isinstance(position, int) or isinstance(position, bool) or not 1 <= position <= 999:
@@ -263,6 +286,9 @@ def publish(video_id, body, user_id):
     topic_id, published_at = slug(topic), now()
     objectives = [i for i in table(TABLE_NAME).query(KeyConditionExpression=Key("PK").eq(f"VIDEO#{video_id}") & Key("SK").begins_with("OBJ#"))["Items"]
                   if i["SK"].startswith("OBJ#")]
+    if not objectives:                          # e.g. ClipSensei couldn't use the transcript: a person must write one
+        return response(409, {"message": "Add at least one objective before publishing - learners need something to practise.",
+                              "code": "NO_OBJECTIVES"})
     for obj in objectives:                      # objectives first...
         for name in (TABLE_NAME, KEYS_TABLE_NAME):
             table(name).update_item(Key={"PK": obj["PK"], "SK": obj["SK"]}, UpdateExpression="SET #s = :p, topicId = :t",

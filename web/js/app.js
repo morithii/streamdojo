@@ -109,6 +109,12 @@ async function renderWatch(videoId) {
           ),
           el("div", { className: "watch-actions" }, el("label", {}, "Subtitles ", picker), practise, coach),
         ),
+        (lesson.reflectionQuestions || []).length
+          ? el("section", { className: "reflect" },
+              el("h2", {}, "Think about it"),
+              el("p", { className: "meta" }, "Nothing to submit and no points - just think, or talk it over with someone."),
+              el("ul", {}, ...lesson.reflectionQuestions.map((q) => el("li", {}, q))))
+          : null,
         el("nav", { className: "lesson-nav", ariaLabel: "Lesson navigation" },
           previous ? el("a", { className: "btn ghost", href: watchHref(previous.videoId) }, `← Lesson ${index}: ${previous.title}`) : el("span"),
           next ? el("a", { className: "btn", href: watchHref(next.videoId) }, `Next: Lesson ${index + 2} →`) : el("span"),
