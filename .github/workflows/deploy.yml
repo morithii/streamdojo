@@ -86,5 +86,12 @@ jobs:
             "clientId": "$(output UserPoolClientId)"
           }
           EOF
-          aws s3 sync web/ "s3://$BUCKET/" --delete
+          # Page code (HTML, JS, CSS, config) must never be stale: "no-cache" makes the browser check for a
+          # new version every time (a quick 304 if nothing changed). Images rarely change: cache them for a day.
+          aws s3 sync web/ "s3://$BUCKET/" --delete --exclude "*" \
+            --include "*.html" --include "*.js" --include "*.mjs" --include "*.css" --include "*.json" \
+            --cache-control "no-cache"
+          aws s3 sync web/ "s3://$BUCKET/" --delete \
+            --exclude "*.html" --exclude "*.js" --exclude "*.mjs" --exclude "*.css" --exclude "*.json" \
+            --cache-control "public, max-age=86400"
           aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION" --paths "/*"
