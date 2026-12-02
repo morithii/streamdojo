@@ -374,6 +374,9 @@ def test_prompt_asks_for_notes_from_words_only_and_unmarked_reflection():
     gen = setup_generator()[0]
     assert "never guess what is shown on screen" in gen.SYSTEM_PROMPT
     assert "never marked" in gen.SYSTEM_PROMPT and "transcriptUsable to false" in gen.SYSTEM_PROMPT
+    schema = gen.TOOL["toolSpec"]["inputSchema"]["json"]
+    assert {"teacherNotes", "reflectionQuestions"} <= set(schema["required"])   # never silently skipped
+    assert "Be thorough" in gen.SYSTEM_PROMPT and "alcohol" in gen.SYSTEM_PROMPT
 
 
 def test_educator_sees_warning_notes_and_reflection_but_cannot_publish_without_objectives():

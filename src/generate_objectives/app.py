@@ -63,10 +63,11 @@ Only when transcriptUsable is true, also write these two things for the educator
   - context: 1 to 2 sentences of background a teacher needs to introduce the lesson, from the transcript only.
   - sensitiveMoments: moments a teacher should know about before showing this to young learners, for example
     violence, conflict or weapons; alcohol, drugs or smoking; death, illness, injury; birth or medical procedures;
-    religious, spiritual or supernatural beliefs; distressing personal stories. For each: the mm:ss timestamp copied
-    from the transcript, a 1 to 3 word topic, and one sentence saying what is said. Leave the list empty if there
-    are none. You only have the words, not the picture, so never guess what is shown on screen.
-- reflectionQuestions: 2 to 3 open questions that ask learners for their own view or experience, for example
+    religious, spiritual or supernatural beliefs; distressing personal stories. Be thorough: include brief mentions
+    too, such as an ingredient that contains alcohol or a story about spirits or angels, because a teacher of young
+    children needs to know about every one. For each: the mm:ss timestamp copied from the transcript, a 1 to 3 word
+    topic, and one sentence saying what is said. Leave the list empty only if there are truly none. You only have the words, not the picture, so never guess what is shown on screen.
+- reflectionQuestions: always 2 to 3 open questions that ask learners for their own view or experience, for example
   "Is X something you would consider? Why or why not?". These are for discussion and are never marked.
 The transcript may be in any language (English, French, Spanish, Italian or Greek). Always write everything you
 produce in British English, translating the ideas faithfully; the timestamp still comes from the transcript.
@@ -109,7 +110,8 @@ TOOL = {"toolSpec": {
                        "teacherNotes": TEACHER_NOTES_SCHEMA,
                        "reflectionQuestions": {"type": "array", "items": {"type": "string"},
                                                "maxItems": MAX_REFLECTION_QUESTIONS}},
-        "required": ["transcriptUsable", "objectives"],
+        # notes and reflection are required so ClipSensei never silently skips them (empty when unusable)
+        "required": ["transcriptUsable", "objectives", "teacherNotes", "reflectionQuestions"],
     }},
 }}
 
