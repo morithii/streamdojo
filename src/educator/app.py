@@ -25,6 +25,8 @@ TABLE_NAME = os.environ.get("TABLE_NAME", "")
 KEYS_TABLE_NAME = os.environ.get("KEYS_TABLE_NAME", "")
 ALLOWED_ORIGIN = os.environ.get("ALLOWED_ORIGIN", "*")
 TIMESTAMP = re.compile(r"^\d{1,3}:\d{2}$")
+MEDIA_BUCKET = os.environ.get("MEDIA_BUCKET", "")
+TRANSLATE_FUNCTION = os.environ.get("TRANSLATE_FUNCTION", "")
 MEDIA_PREFIX = "/media/"             # CloudFront serves the media bucket here (same paths the learner player uses)
 LANGUAGE_NAMES = {"en": "English", "fr": "Français", "es": "Español", "it": "Italiano", "el": "Ελληνικά"}
 MAX_OBJECTIVES = 5
@@ -116,11 +118,13 @@ def get_objectives(video_id):
     # the learner will get. Drafts are already transcoded - only publishing is pending.
     languages = sorted(lesson.get("subtitleLanguages", set()), key=lambda l: (l != "en", l))   # English first
     subtitles = [{"lang": lang, "label": LANGUAGE_NAMES.get(lang, lang),
-                  "url": f"{MEDIA_PREFIX}processed/{video_id}/transcript/subtitles.{lang}.vtt"} for lang in languages]
+                  "url": MEDIA_PREFIX + subtitle_path(video_id, lang, lesson.get("subtitleVersion"))} for lang in languages]
     media = lambda key: MEDIA_PREFIX + lesson[key] if lesson.get(key) else None    # noqa: E731
     return response(200, {"videoId": video_id, "title": lesson.get("title"), "suggestedTitle": lesson.get("suggestedTitle"),
                           "position": lesson.get("position"), "topicName": lesson.get("topicName"),
                           "objectivesStatus": lesson.get("objectivesStatus"), "objectives": objectives,
+                          "sourceLanguage": lesson.get("sourceLanguage") or "en",          # the language actually spoken
+                          "subtitleVersion": int(lesson.get("subtitleVersion") or 0),     # sent back when saving edits
                           # ClipSensei's extras: a warning if the transcript was unusable, notes for the
                           # teacher (educators only - never sent to learners) and unmarked reflection questions
                           "draftWarning": lesson.get("draftWarning"), "teacherNotes": lesson.get("teacherNotes"),
@@ -520,6 +524,121 @@ def save_vocabulary(lang, body, user_id):
                           "corrections": corrections, "keep": keep})
 
 
+# ---------------------------------------------------------------------------
+# Editable subtitles: an educator fixes lines Transcribe got wrong. Editing the ORIGINAL language rebuilds
+# the 4 translations from the corrected text. Every save is a new version (subtitles.es.v2.vtt...) so no
+# cache can serve an old line, and earlier versions stay as a history.
+# ---------------------------------------------------------------------------
+MAX_CUE_CHARS = 500
+
+
+def subtitle_path(video_id, lang, version=None):
+    name = f"subtitles.{lang}.vtt" if not version else f"subtitles.{lang}.v{int(version)}.vtt"
+    return f"processed/{video_id}/transcript/{name}"
+
+
+def parse_vtt(text):
+    """-> (blocks, cue positions). blocks are the file's blank-line-separated parts; cue positions point at
+    the ones with a timing line, in order - cue 0 is the first spoken line."""
+    blocks = text.replace("\r\n", "\n").strip().split("\n\n")
+    return blocks, [i for i, block in enumerate(blocks) if "-->" in block]
+
+
+def cue_text(block):
+    lines = block.split("\n")
+    timing = next(i for i, line in enumerate(lines) if "-->" in line)
+    return "\n".join(lines[timing + 1:])
+
+
+def with_text(block, text):
+    lines = block.split("\n")
+    timing = next(i for i, line in enumerate(lines) if "-->" in line)
+    return "\n".join(lines[: timing + 1] + [text])
+
+
+def clean_cue(text):
+    """One or two lines, never a blank line (that would end the cue) and never a timing arrow."""
+    lines = [" ".join(line.split()) for line in str(text).replace("\r", "").split("\n")]
+    return "\n".join(line for line in lines if line)
+
+
+def mmss_from_timing(block):
+    start = block.split("\n")[next(i for i, l in enumerate(block.split("\n")) if "-->" in l)].split("-->")[0].strip()
+    parts = start.split(":")
+    seconds = float(parts[-1]) + 60 * int(parts[-2]) + (3600 * int(parts[-3]) if len(parts) == 3 else 0)
+    return f"{int(seconds) // 60:02d}:{int(seconds) % 60:02d}"
+
+
+def media_put(key, body, content_type):
+    client("s3").put_object(Bucket=MEDIA_BUCKET, Key=key, Body=body.encode("utf-8"), ContentType=content_type,
+                            CacheControl="no-cache")
+
+
+def save_subtitles(video_id, lang, body, user_id):
+    lesson_key = {"PK": f"VIDEO#{video_id}", "SK": "META"}
+    lesson = table(TABLE_NAME).get_item(Key=lesson_key).get("Item")
+    if not lesson:
+        return response(404, {"message": "Lesson not found"})
+    languages = set(lesson.get("subtitleLanguages") or set())
+    if lang not in languages:
+        return response(404, {"message": "This lesson has no subtitles in that language yet"})
+    version = int(lesson.get("subtitleVersion") or 0)
+    if body.get("version") != version:
+        return response(409, {"code": "SUBTITLES_CHANGED",
+                              "message": "Someone saved subtitle changes after you opened this page - reload and try again."})
+    edits = body.get("cues")
+    if not isinstance(edits, list) or not 1 <= len(edits) <= 2000:
+        return response(400, {"message": "cues must be a list of the lines you changed"})
+
+    current = client("s3").get_object(Bucket=MEDIA_BUCKET, Key=subtitle_path(video_id, lang, version))["Body"].read().decode("utf-8")
+    blocks, cues = parse_vtt(current)
+    for edit in edits:
+        index = edit.get("index") if isinstance(edit, dict) else None
+        if not isinstance(index, int) or isinstance(index, bool) or not 0 <= index < len(cues):
+            return response(400, {"message": f"line {index} doesn't exist in these subtitles"})
+        text = clean_cue(edit.get("text", ""))
+        if not text or len(text) > MAX_CUE_CHARS or "-->" in text:
+            return response(400, {"message": f"line {index + 1} must be 1-{MAX_CUE_CHARS} characters"})
+        blocks[cues[index]] = with_text(blocks[cues[index]], text)
+    edited = "\n\n".join(blocks) + "\n"
+
+    new_version = version + 1
+    source = lesson.get("sourceLanguage") or "en"
+    media_put(subtitle_path(video_id, lang, new_version), edited, "text/vtt")
+    # Every other language moves to the new version too: copied now (so nothing goes missing), and - if the
+    # ORIGINAL was edited - re-translated from the corrected text in the background
+    retranslating = []
+    for other in sorted(languages - {lang}):
+        copy = client("s3").get_object(Bucket=MEDIA_BUCKET, Key=subtitle_path(video_id, other, version))["Body"].read().decode("utf-8")
+        media_put(subtitle_path(video_id, other, new_version), copy, "text/vtt")
+        if lang == source:
+            client("lambda").invoke(FunctionName=TRANSLATE_FUNCTION, InvocationType="Event",
+                                    Payload=json.dumps({"videoId": video_id, "lang": other, "sourceLang": source,
+                                                        "version": new_version}).encode())
+            retranslating.append(other)
+    if lang == source and lesson.get("transcriptPath"):
+        # ClipSensei's transcript follows the corrected original, so a re-draft (step 5) uses the right words
+        _, new_cues = parse_vtt(edited)
+        new_blocks = edited.strip().split("\n\n")
+        segments = [{"start": mmss_from_timing(new_blocks[i]), "text": " ".join(cue_text(new_blocks[i]).split())} for i in new_cues]
+        media_put(lesson["transcriptPath"], json.dumps({"text": " ".join(s["text"] for s in segments), "segments": segments,
+                                                        "language": source, "editedBy": user_id}), "application/json")
+    try:
+        table(TABLE_NAME).update_item(
+            Key=lesson_key,
+            UpdateExpression="SET subtitleVersion = :new, subtitlesEditedAt = :at, subtitlesEditedBy = :u",
+            ConditionExpression="attribute_not_exists(subtitleVersion) OR subtitleVersion = :old",
+            ExpressionAttributeValues={":new": new_version, ":old": version, ":at": now(), ":u": user_id})
+    except ClientError as error:
+        if error.response["Error"]["Code"] != "ConditionalCheckFailedException":
+            raise
+        return response(409, {"code": "SUBTITLES_CHANGED",
+                              "message": "Someone saved subtitle changes at the same moment - reload and try again."})
+    return response(200, {"message": "Saved." + (" The other languages are being re-translated - about a minute."
+                                                  if retranslating else ""),
+                          "version": new_version, "edited": len(edits), "retranslating": retranslating})
+
+
 def handler(event, context):
     user_id, groups = caller(event)
     if "educators" not in groups:
@@ -530,6 +649,8 @@ def handler(event, context):
     except json.JSONDecodeError:
         return response(400, {"message": "Body must be valid JSON"})
 
+    if route == "PUT /lessons/{videoId}/subtitles/{lang}":
+        return save_subtitles(params["videoId"], params["lang"], body, user_id)
     if route == "GET /vocabulary":
         return get_vocabulary()
     if route == "PUT /vocabulary/{lang}":

@@ -96,3 +96,10 @@ def test_learners_get_reflection_questions_but_never_teacher_notes():
     body = json.loads(raw)
     assert body["reflectionQuestions"] == ["Would you do this job?"]
     assert "teacherNotes" not in body and "Alcohol" not in raw
+
+
+def test_edited_subtitles_are_served_from_their_new_version():
+    m = load("catalogue")
+    m._tables = {"app": FakeTable([lesson("v7", "cdn", subtitleVersion=3)])}
+    body = json.loads(m.handler(event("/catalogue/{videoId}", {"videoId": "v7"}), None)["body"])
+    assert body["subtitles"][0]["url"] == "/media/processed/v7/transcript/subtitles.en.v3.vtt"

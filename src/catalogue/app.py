@@ -43,6 +43,12 @@ def media_url(path):
     return MEDIA_PREFIX + path if path else None
 
 
+def subtitle_path(video_id, lang, version=None):
+    """subtitles.es.vtt, or subtitles.es.v3.vtt once an educator has edited them (a fresh name: never cached)."""
+    name = f"subtitles.{lang}.vtt" if not version else f"subtitles.{lang}.v{int(version)}.vtt"
+    return f"processed/{video_id}/transcript/{name}"
+
+
 def card(item):
     """What a thumbnail tile on the home page needs - nothing more."""
     return {"videoId": item["videoId"], "title": item.get("title"), "topicId": item.get("topicId"),
@@ -91,7 +97,7 @@ def get_lesson(video_id):
     languages = sorted(item.get("subtitleLanguages", set()), key=lambda l: (l != "en", l))   # English first
     spoken = item.get("sourceLanguage")         # the language the video is actually spoken in
     subtitles = [{"lang": lang, "label": LANGUAGE_NAMES.get(lang, lang) + (" (original)" if lang == spoken else ""),
-                  "url": media_url(f"processed/{video_id}/transcript/subtitles.{lang}.vtt")} for lang in languages]
+                  "url": media_url(subtitle_path(video_id, lang, item.get("subtitleVersion")))} for lang in languages]
     return response(200, {**card(item), "hlsUrl": media_url(item.get("hlsPath")), "subtitles": subtitles,
                           "captionStatus": item.get("captionStatus"), "objectiveCount": item.get("objectiveCount"),
                           # open discussion questions - never marked; teacher notes are NOT sent to learners

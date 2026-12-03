@@ -118,7 +118,8 @@ def handler(event, context):
 
     vtt = s3().get_object(Bucket=MEDIA_BUCKET, Key=f"{prefix}/{job}.vtt")["Body"].read().decode("utf-8")
     s3().put_object(Bucket=MEDIA_BUCKET, Key=f"{prefix}/subtitles.{source}.vtt",
-                    Body=correct_vtt(vtt, corrections).encode("utf-8"), ContentType="text/vtt")
+                    Body=correct_vtt(vtt, corrections).encode("utf-8"), ContentType="text/vtt",
+                    CacheControl="no-cache")     # an educator may edit it later: never let a cache keep an old copy
 
     table().update_item(
         Key={"PK": f"VIDEO#{video_id}", "SK": "META"},

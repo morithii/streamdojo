@@ -848,9 +848,21 @@ Resources:
           EVENT_BUS_NAME: !Ref EventBus     # Step 20: announces business events
           KEYS_TABLE_NAME: !Ref AnswerKeysTable
           ALLOWED_ORIGIN: !Ref FrontendUrl
+          MEDIA_BUCKET: !Ref ProcessedBucket
+          TRANSLATE_FUNCTION: !Ref TranslateSubtitlesFunction
       Policies:
         - Version: "2012-10-17"
           Statement:
+            - Sid: EditSubtitlesAndTranscript    # read and write subtitle versions + ClipSensei's transcript only
+              Effect: Allow
+              Action:
+                - s3:GetObject
+                - s3:PutObject
+              Resource: !Sub ${ProcessedBucket.Arn}/processed/*/transcript/*
+            - Sid: RetranslateEditedSubtitles
+              Effect: Allow
+              Action: lambda:InvokeFunction
+              Resource: !GetAtt TranslateSubtitlesFunction.Arn
             - Sid: AnnounceBusinessEvents   # Step 20: only onto StreamDojo's own bus
               Effect: Allow
               Action: events:PutEvents
@@ -883,6 +895,12 @@ Resources:
                 - transcribe:DeleteVocabulary
               Resource: !Sub arn:${AWS::Partition}:transcribe:${AWS::Region}:${AWS::AccountId}:vocabulary/streamdojo-${Environment}-*
       Events:
+        SaveSubtitles:
+          Type: Api
+          Properties:
+            RestApiId: !Ref StreamDojoApi
+            Path: /lessons/{videoId}/subtitles/{lang}
+            Method: put
         GetVocabulary:
           Type: Api
           Properties:

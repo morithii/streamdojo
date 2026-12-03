@@ -81,8 +81,10 @@ class FakeS3:
                 return body.encode()
         return {"Body": Body()}
 
-    def put_object(self, Bucket, Key, Body, ContentType):
+    def put_object(self, Bucket, Key, Body, ContentType, CacheControl=None):
         self.puts[Key] = Body
+        self.cache = getattr(self, "cache", {})
+        self.cache[Key] = CacheControl
 
     def copy_object(self, Bucket, Key, CopySource, **kwargs):
         self.copies.append((CopySource["Key"], Key))
@@ -216,3 +218,17 @@ def test_without_a_never_translate_list_nothing_changes():
     tr._table = FakeTable()
     assert tr.load_keep("es") == []
     assert tr.protect("Tomaseca", []) == ("Tomaseca", False)
+
+
+def test_subtitle_files_are_never_cached_stale():
+    tr = load("translate_subtitles")
+    s3, table = FakeS3({"processed/v1/transcript/subtitles.es.v2.vtt": VTT}), FakeTable()
+
+    class EchoTranslate:
+        def translate_text(self, Text, SourceLanguageCode, TargetLanguageCode):
+            return {"TranslatedText": Text}
+
+    tr._s3, tr._table, tr._translate = s3, table, EchoTranslate()
+    result = tr.handler({"videoId": "v1", "lang": "en", "sourceLang": "es", "version": 2}, None)
+    assert result["key"] == "processed/v1/transcript/subtitles.en.v2.vtt"         # an edited version: a new file name
+    assert s3.cache[result["key"]] == "no-cache"

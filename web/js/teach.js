@@ -13,6 +13,7 @@ import { el, sensei } from "./dom.js";
 import { api } from "./api.js";
 import { lessonPlayer } from "./player.js";
 import { deleteControl } from "./remove.js";
+import { changedCues, cueAt, mmss, parseCues } from "./vtt.js";
 
 const MAX_OBJECTIVES = 5;
 const enc = encodeURIComponent;
@@ -262,6 +263,106 @@ function reflectionEditor(lesson, videoId) {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Subtitle editor: fix the lines Transcribe got wrong, while watching
+// ---------------------------------------------------------------------------
+function subtitleEditor(lesson, videoId, player, reload) {
+  const subs = lesson.subtitles || [];
+  if (!subs.length || !player) return null;
+  const source = lesson.sourceLanguage || "en";
+  const picker = el("select", { ariaLabel: "Language to edit" },
+    ...subs.map((sub) => el("option", { value: sub.lang, selected: sub.lang === source },
+      sub.lang === source ? `${sub.label} (original)` : sub.label)));
+  const search = el("input", { type: "search", placeholder: "Find a word…", ariaLabel: "Find a word in the subtitles" });
+  const follow = el("input", { type: "checkbox", checked: true, id: "follow-video" });
+  const list = el("ol", { className: "cue-list" });
+  const note = el("p", { className: "meta" });
+  const status = el("span", { className: "status", role: "status" });
+  let cues = [];
+  let edits = {};
+  let rows = [];
+
+  const describe = () => {
+    note.textContent = picker.value === source
+      ? "This is the language spoken in the video. Saving rebuilds the other subtitle languages from your corrected lines."
+      : "Saving changes only this language - fix the original instead if the mistake is in what was heard.";
+  };
+
+  const load = async () => {
+    status.textContent = "Loading…";
+    describe();
+    const sub = subs.find((s) => s.lang === picker.value);
+    try {
+      const text = await (await fetch(sub.url, { cache: "no-store" })).text();
+      cues = parseCues(text);
+      edits = {};
+      rows = cues.map((cue) => {
+        const box = el("textarea", { rows: 2, value: cue.text, ariaLabel: `Line ${cue.index + 1}, ${mmss(cue.start)}` });
+        const row = el("li", { className: "cue" },
+          el("button", { type: "button", className: "btn ghost small", title: "Play this line",
+                         onclick: () => { player.video.currentTime = cue.start; player.video.play().catch(() => {}); } },
+            `▶ ${mmss(cue.start)}`),
+          box);
+        box.addEventListener("input", () => {
+          edits[cue.index] = box.value;
+          row.classList.toggle("edited", box.value.trim() !== cue.text.trim());
+        });
+        return row;
+      });
+      list.replaceChildren(...rows);
+      status.textContent = `${cues.length} lines`;
+      filter();
+    } catch (error) {
+      status.textContent = "Couldn't load these subtitles.";
+    }
+  };
+
+  const filter = () => {
+    const word = search.value.trim().toLowerCase();
+    rows.forEach((row, i) => { row.hidden = Boolean(word) && !cues[i].text.toLowerCase().includes(word); });
+  };
+  search.addEventListener("input", filter);
+  picker.addEventListener("change", () => {
+    if (changedCues(cues, edits).length && !confirm("Discard your unsaved subtitle changes?")) return;
+    load();
+  });
+
+  // Highlight the line being spoken, and keep it in view while the video plays
+  let shown = -1;
+  player.video.addEventListener("timeupdate", () => {
+    const now = cueAt(cues, player.video.currentTime);
+    if (now === shown) return;
+    rows[shown]?.classList.remove("now");
+    rows[now]?.classList.add("now");
+    shown = now;
+    if (now >= 0 && follow.checked && !search.value) rows[now].scrollIntoView({ block: "nearest", behavior: "smooth" });
+  });
+
+  const save = async () => {
+    const changes = changedCues(cues, edits);
+    if (!changes.length) return void (status.textContent = "Nothing has changed yet.");
+    status.textContent = `Saving ${changes.length} line${changes.length === 1 ? "" : "s"}…`;
+    try {
+      const result = await api(`/lessons/${enc(videoId)}/subtitles/${enc(picker.value)}`,
+        { method: "PUT", body: { version: lesson.subtitleVersion || 0, cues: changes } });
+      status.textContent = result.message;
+      setTimeout(reload, result.retranslating?.length ? 4000 : 1500);   // reload with the new version's files
+    } catch (error) {
+      status.textContent = error.message;
+    }
+  };
+
+  load();
+  return el("section", { className: "subtitle-editor" },
+    el("h2", {}, "Edit subtitles"),
+    el("div", { className: "row-input" }, el("label", {}, "Language ", picker), search,
+      el("label", { className: "follow", htmlFor: "follow-video" }, follow, " Follow the video")),
+    note,
+    list,
+    el("div", { className: "row-input" }, el("button", { className: "btn", onclick: save }, "Save subtitle changes"), status),
+  );
+}
+
 export async function renderReview(app, videoId) {
   const lesson = await api(`/lessons/${enc(videoId)}/objectives`);
   const reload = () => renderReview(app, videoId);
@@ -387,6 +488,7 @@ export async function renderReview(app, videoId) {
       draftWarningPanel(lesson),
       safetyPanel(lesson, seek),
       watch,
+      subtitleEditor(lesson, videoId, player, reload),
       teacherNotesPanel(lesson, seek),
       sensei(isDraft
         ? "I drafted these from the transcript. Check each key idea is a different idea - that's what makes the marking fair."

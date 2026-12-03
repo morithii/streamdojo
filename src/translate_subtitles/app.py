@@ -93,16 +93,23 @@ def translate_line(text, source, lang, keep):
     return unprotect(result) if is_html else result
 
 
+def subtitle_key(prefix, lang, version=None):
+    """subtitles.es.vtt, or subtitles.es.v3.vtt after an educator's 3rd edit (a new name is never in any cache)."""
+    return f"{prefix}/subtitles.{lang}.vtt" if not version else f"{prefix}/subtitles.{lang}.v{int(version)}.vtt"
+
+
 def handler(event, context):
     video_id, lang = event["videoId"], event["lang"]
     source = event.get("sourceLang", "en")      # the spoken language, detected by Transcribe
+    version = event.get("version")               # set when an educator edited the subtitles
     prefix = f"processed/{video_id}/transcript"
     try:
-        original = s3().get_object(Bucket=MEDIA_BUCKET, Key=f"{prefix}/subtitles.{source}.vtt")["Body"].read().decode()
+        original = s3().get_object(Bucket=MEDIA_BUCKET, Key=subtitle_key(prefix, source, version))["Body"].read().decode()
         keep = load_keep(source)                # e.g. "Tomaseca" stays "Tomaseca" in every language
         translated = translate_vtt(original, lambda text: translate_line(text, source, lang, keep))
-        key = f"{prefix}/subtitles.{lang}.vtt"
-        s3().put_object(Bucket=MEDIA_BUCKET, Key=key, Body=translated.encode(), ContentType="text/vtt")
+        key = subtitle_key(prefix, lang, version)
+        s3().put_object(Bucket=MEDIA_BUCKET, Key=key, Body=translated.encode(), ContentType="text/vtt",
+                        CacheControl="no-cache")     # CloudFront/browsers check for a newer copy instead of keeping this one
         # ADD to a string set is atomic, so the 4 parallel translations never overwrite each other
         table().update_item(
             Key={"PK": f"VIDEO#{video_id}", "SK": "META"},

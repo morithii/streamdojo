@@ -556,3 +556,17 @@ a.btn { display: inline-block; text-decoration: none; margin-top: 1rem; }
 .vocab-card { background: var(--panel); border-radius: var(--radius); padding: 1rem 1.2rem; }
 .vocab-card h2 { font-size: 1.1rem; display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
 .vocab-card textarea { width: 100%; margin: 0.5rem 0; font: inherit; }
+
+/* Subtitle editor on the review page: one row per line, the spoken one highlighted */
+.subtitle-editor { background: var(--panel); border-radius: var(--radius); padding: 1rem 1.2rem; margin: 1rem 0; max-width: 860px; }
+.subtitle-editor h2 { font-size: 1.1rem; }
+.subtitle-editor .row-input { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
+.subtitle-editor input[type="search"] { flex: 1; min-width: 160px; }
+.cue-list { list-style: none; margin: 0.6rem 0; padding: 0; max-height: 420px; overflow-y: auto; display: grid; gap: 0.35rem; }
+.cue { display: grid; grid-template-columns: auto 1fr; gap: 0.5rem; align-items: start; padding: 0.35rem; border-radius: 8px;
+  border-left: 4px solid transparent; }
+.cue textarea { width: 100%; font: inherit; resize: vertical; }
+.cue.now { background: color-mix(in srgb, var(--accent) 12%, transparent); border-left-color: var(--accent); }
+.cue.edited { border-left-color: var(--partial); }
+.cue.edited textarea { outline: 1px solid var(--partial); }
+.cue[hidden] { display: none; }
