@@ -11,6 +11,7 @@ import { el, sensei } from "./dom.js";
 import { api } from "./api.js";
 import { deleteControl } from "./remove.js";
 import { checkVideo, firstVideo, formatBytes, titleFromFilename, videoType } from "./upload-file.js";
+import { LANGUAGES, guessLanguage, isLanguageCode, languageName } from "./languages.js";
 let pollTimer = null;
 
 // ---------------------------------------------------------------------------
@@ -253,6 +254,77 @@ function dropZone({ onFile }) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Subtitles the creator already has (.vtt): with them, StreamDojo skips Transcribe - nothing is misheard.
+// Each file gets a language; one is the language spoken in the film (ClipSensei reads that one).
+// ---------------------------------------------------------------------------
+function subtitlePicker() {
+  const files = [];                                   // [{ file, text, lang, row }]
+  const list = el("ul", { className: "sub-files" });
+  const input = el("input", { type: "file", accept: ".vtt,text/vtt", multiple: true, className: "visually-hidden", tabIndex: -1 });
+  const status = el("small", { className: "status" });
+  const radioName = "spoken-language";
+
+  const languageSelect = (value) => {
+    const select = el("select", { ariaLabel: "Subtitle language" },
+      el("option", { value: "" }, "Choose language…"),
+      ...LANGUAGES.map(([code, name]) => el("option", { value: code, selected: code === value }, `${name} (${code})`)),
+      el("option", { value: "other" }, "Other – type a code"));
+    if (value && !LANGUAGES.some(([code]) => code === value)) {
+      select.append(el("option", { value, selected: true }, `${languageName(value)} (${value})`));
+    }
+    return select;
+  };
+
+  const add = async (picked) => {
+    for (const file of picked) {
+      if (!/\.vtt$/i.test(file.name)) { status.textContent = `"${file.name}" isn't a .vtt file.`; continue; }
+      const text = await file.text();
+      if (!text.replace(/^\uFEFF/, "").startsWith("WEBVTT")) { status.textContent = `"${file.name}" isn't a WebVTT file.`; continue; }
+      const entry = { file, text, lang: guessLanguage(file.name) };
+      const select = languageSelect(entry.lang);
+      const spoken = el("input", { type: "radio", name: radioName, checked: files.length === 0 });
+      select.addEventListener("change", () => {
+        if (select.value === "other") {
+          const code = (prompt("Language code (ISO 639), e.g. am, qu, sgn") || "").trim();
+          if (isLanguageCode(code)) { select.append(el("option", { value: code, selected: true }, `${languageName(code)} (${code})`)); }
+          else select.value = entry.lang;
+        }
+        entry.lang = select.value;
+      });
+      entry.spoken = spoken;
+      entry.row = el("li", {}, el("span", { className: "sub-name" }, `${file.name} · ${formatBytes(file.size)}`), select,
+        el("label", {}, spoken, " spoken in the film"),
+        el("button", { type: "button", className: "btn ghost small", title: "Remove",
+                       onclick: () => { files.splice(files.indexOf(entry), 1); entry.row.remove(); } }, "✕"));
+      files.push(entry);
+      list.append(entry.row);
+      status.textContent = "";
+    }
+  };
+  input.addEventListener("change", () => { add([...input.files]); input.value = ""; });
+
+  return {
+    node: el("section", { className: "sub-picker" },
+      el("strong", {}, "Subtitles you already have (optional)"),
+      el("small", {}, "Add .vtt files and StreamDojo uses them instead of transcribing - nothing gets misheard. ",
+        "Mark the one in the language spoken in the film; missing languages are translated from it."),
+      list,
+      el("button", { type: "button", className: "btn ghost small", onclick: () => input.click() }, "+ Add .vtt files"),
+      input, status),
+    // [{ lang, text, main }] for the API, or an error message
+    read() {
+      if (!files.length) return { subtitles: [] };
+      const missing = files.find((f) => !isLanguageCode(f.lang));
+      if (missing) return { error: `Choose a language for "${missing.file.name}".` };
+      const langs = files.map((f) => f.lang);
+      if (new Set(langs).size !== langs.length) return { error: "Two subtitle files have the same language." };
+      return { subtitles: files.map((f) => ({ lang: f.lang, text: f.text, main: f.spoken.checked })) };
+    },
+    reset() { files.splice(0); list.replaceChildren(); status.textContent = ""; },
+  };
+}
+
 export async function renderCreate(app, user) {
   const isEducator = user.groups.includes("educators");
   const title = el("input", { placeholder: "e.g. Why a capstone project gets you hired", maxLength: 120 });
@@ -272,6 +344,7 @@ export async function renderCreate(app, user) {
     },
   });
   title.addEventListener("input", () => { titleWasSuggested = false; });
+  const picker = subtitlePicker();
 
   const button = el("button", {
     className: "btn big",
@@ -280,12 +353,15 @@ export async function renderCreate(app, user) {
       const problem = checkVideo(video);
       if (problem) return void (status.textContent = problem);
       if (title.value.trim().length < 3) return void (status.textContent = "Give the lesson a title (at least 3 characters).");
+      const subs = picker.read();
+      if (subs.error) return void (status.textContent = subs.error);
       button.disabled = true;
       try {
         status.textContent = "Preparing upload…";
         const created = await api("/videos", {
           method: "POST",
-          body: { title: title.value.trim(), contentType: videoType(video), fileSizeBytes: video.size, about: about.value.trim() },
+          body: { title: title.value.trim(), contentType: videoType(video), fileSizeBytes: video.size, about: about.value.trim(),
+                  subtitles: subs.subtitles },
         });
         await uploadToS3(created.upload, video, (fraction) => {
           zone.progress(fraction, fraction * video.size, video.size);
@@ -294,6 +370,7 @@ export async function renderCreate(app, user) {
         status.textContent = "Uploaded. Transcoding, subtitles and ClipSensei's questions take about 5 minutes - this list updates by itself.";
         title.value = "";
         about.value = "";
+        picker.reset();
         titleWasSuggested = false;
         zone.reset();
         await renderUploads(list, isEducator);
@@ -317,6 +394,7 @@ export async function renderCreate(app, user) {
       ),
       el("section", { className: "upload" },
         zone.node,
+        picker.node,
         el("label", { className: "field" }, el("span", {}, "Lesson title"), title),
         el("label", { className: "field" }, el("span", {}, "About this film (optional)"), about,
           el("small", {}, "Background for the teacher notes. ClipSensei uses only what you write here and what is said in the video - it never guesses.")),

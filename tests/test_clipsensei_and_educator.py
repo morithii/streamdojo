@@ -520,3 +520,11 @@ def test_an_unusable_transcript_is_not_scanned():
     gen, _, _ = setup_generator(UNUSABLE)
     gen.handler({"videoId": "v1"}, None)
     assert len(gen._clients["bedrock-runtime"].calls) == 1
+
+
+def test_age_is_judged_by_content_and_a_person_comes_first():
+    gen = setup_generator()[0]
+    assert "never on how hard the words or the subject are" in gen.SYSTEM_PROMPT
+    assert "All ages (KS1 and above)" in gen.SYSTEM_PROMPT
+    assert "the FIRST objective must be about that person" in gen.SYSTEM_PROMPT
+    assert "Galician" in gen.SYSTEM_PROMPT

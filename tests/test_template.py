@@ -270,7 +270,8 @@ def test_vocabulary_permissions_are_limited_to_streamdojo_vocabularies():
         return resources[name]["Properties"]["Policies"][0]["Statement"]
 
     starter = statements("StartTranscriptionFunction")
-    assert {s["Sid"] for s in starter} == {"StartTranscribeJobs", "CheckStreamDojoVocabularies", "TranscribeReadsAudioWritesTranscript"}
+    assert {s["Sid"] for s in starter} == {"SeeIfSubtitlesWereImported", "StartTranscribeJobs",
+                                           "CheckStreamDojoVocabularies", "TranscribeReadsAudioWritesTranscript"}
     vocab = next(s for s in starter if s["Sid"] == "CheckStreamDojoVocabularies")
     assert vocab["Action"] == "transcribe:GetVocabulary" and "vocabulary/streamdojo-${Environment}-*" in vocab["Resource"]["Fn::Sub"]
     manage = next(s for s in statements("EducatorFunction") if s["Sid"] == "ManageCustomVocabularies")

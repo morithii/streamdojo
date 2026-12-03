@@ -580,3 +580,10 @@ a.btn { display: inline-block; text-decoration: none; margin-top: 1rem; }
 .moments-edit li { display: grid; grid-template-columns: 5.5rem 10rem 1fr auto auto; gap: 0.4rem; align-items: center; }
 .moments-edit input { width: 100%; }
 @media (max-width: 640px) { .moments-edit li { grid-template-columns: 5rem 1fr auto auto; } .moments-edit li input:nth-child(3) { grid-column: 1 / -1; } }
+
+/* Upload: subtitle files the creator already has */
+.sub-picker { display: grid; gap: 0.4rem; margin: 0 0 1.2rem; padding: 0.8rem 1rem; border: 1px dashed var(--line); border-radius: var(--radius); }
+.sub-picker small { color: var(--muted); }
+.sub-files { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.35rem; }
+.sub-files li { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.sub-name { font-weight: 600; word-break: break-all; }

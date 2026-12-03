@@ -16,7 +16,7 @@ from boto3.dynamodb.conditions import Key
 TABLE_NAME = os.environ.get("TABLE_NAME", "")
 ALLOWED_ORIGIN = os.environ.get("ALLOWED_ORIGIN", "*")
 MEDIA_PREFIX = "/media/"
-LANGUAGE_NAMES = {"en": "English", "fr": "Français", "es": "Español", "it": "Italiano", "el": "Ελληνικά"}
+LANGUAGE_NAMES = {"en": "English", "fr": "Français", "es": "Español", "it": "Italiano", "el": "Ελληνικά", "gl": "Galego"}
 _tables = {}
 
 

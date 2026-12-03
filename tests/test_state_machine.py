@@ -73,7 +73,7 @@ def test_caption_failures_never_mark_the_video_failed():
 
 def test_translates_four_languages_in_parallel():
     translate = STATES["TranslateAll"]
-    assert translate["Type"] == "Map" and translate["MaxConcurrency"] == 4
+    assert translate["Type"] == "Map" and translate["MaxConcurrency"] == 5   # 5 targets for a Galician film
     # the four languages come from PrepareTranscript: every StreamDojo language except the spoken one
     assert translate["ItemsPath"] == "$.transcript.languages"
     assert translate["ItemSelector"]["sourceLang.$"] == "$.transcript.sourceLang"
@@ -86,7 +86,10 @@ def test_transcription_is_started_by_a_lambda_that_can_attach_vocabularies():
     start = STATES["StartTranscription"]
     assert start["Resource"] == "arn:aws:states:::lambda:invoke"
     assert start["Parameters"]["FunctionName"] == "${StartTranscriptionFunctionArn}"
-    assert start["Next"] == "WaitForTranscription"
+    assert start["Next"] == "IsImported"
+    imported = STATES["IsImported"]
+    assert imported["Choices"][0] == {"Variable": "$.transcribe.imported", "BooleanEquals": True, "Next": "PrepareTranscript"}
+    assert imported["Default"] == "WaitForTranscription"
     prep = STATES["PrepareTranscript"]
     assert prep["ResultPath"] == "$.transcript"
     assert prep["ResultSelector"] == {"sourceLang.$": "$.Payload.sourceLang", "languages.$": "$.Payload.targets",
@@ -144,3 +147,8 @@ def test_every_stage_is_timestamped_for_the_creators_tracker():
 def test_progress_markers_can_never_block_a_lesson():
     for state, nxt in (("MarkTranslating", "TranslateAll"), ("MarkDrafting", "GenerateObjectives")):
         assert STATES[state]["Catch"][0]["Next"] == nxt and STATES[state]["Next"] == nxt
+
+
+def test_captions_are_ready_with_at_least_the_five_languages():
+    # a Galician film has 6 subtitle tracks (Galician + the five StreamDojo languages)
+    assert STATES["MarkCaptionsReady"]["Parameters"]["ConditionExpression"] == "size(subtitleLanguages) >= :all"

@@ -48,7 +48,9 @@ unusableReason (for example "Most of the transcript is one phrase repeated - the
 language"), and return NO objectives. Never write objectives, points or questions about the transcript itself.
 Otherwise set transcriptUsable to true.
 
-Choose the most important ideas the lesson actually teaches. The message says how many to aim for; write fewer
+Choose the most important ideas the lesson actually teaches. If the film is about a person - their life, their
+work, their story - the FIRST objective must be about that person: what inspired them or how they came to do what
+they do, and what their work or life involves. Subject knowledge (science, history, places) comes after. The message says how many to aim for; write fewer
 only if the lesson genuinely teaches fewer distinct ideas - never pad with weak or overlapping ones. For each idea write:
 - objective: one sentence starting with a verb, e.g. "Explain why ..."
 - essentialPoints: 2 to 4 points a good answer must contain. Each point is a complete idea, never a single keyword.
@@ -63,7 +65,10 @@ Also suggest a clear lesson title (at most 8 words) that says what the lesson ac
 
 Only when transcriptUsable is true, also write these two things for the educator:
 - teacherNotes, for the teacher's eyes only:
-  - suggestedAge: a short suggestion such as "Ages 11+ (KS3 and above)", based on the topics below.
+  - suggestedAge: based ONLY on how sensitive the content is - never on how hard the words or the subject are
+    (teachers adapt difficulty themselves). If nothing below is sensitive, say so, e.g. "All ages (KS1 and above) -
+    younger pupils may need adult support or subtitles off at first". Only raise the age because of a sensitive
+    moment, and name it, e.g. "Ages 11+ (KS3) because of the description of gunfire at 05:04".
   - context: 2 to 3 sentences of background a teacher needs to introduce the lesson, from the transcript and,
     if given, the <about> background.
   - sensitiveMoments: moments a teacher should know about before showing this to young learners, for example
@@ -74,7 +79,7 @@ Only when transcriptUsable is true, also write these two things for the educator
     topic, and one sentence saying what is said. Leave the list empty only if there are truly none. You only have the words, not the picture, so never guess what is shown on screen.
 - reflectionQuestions: always 2 to 3 open questions that ask learners for their own view or experience, for example
   "Is X something you would consider? Why or why not?". These are for discussion and are never marked.
-The transcript may be in any language (English, French, Spanish, Italian or Greek). Always write everything you
+The transcript may be in any language (English, French, Spanish, Italian, Greek or Galician). Always write everything you
 produce in British English, translating the ideas faithfully; the timestamp still comes from the transcript.
 Use only what the transcript says. Save the result with the save_objectives tool."""
 

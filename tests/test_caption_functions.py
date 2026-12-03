@@ -243,3 +243,94 @@ def test_vocabulary_phrases_lose_transcribes_hyphens():
         "los de allá lo están convidando, los de acá con los de allá"
     assert pt.correct("Toma Seca, mamá", fixes) == "Tomaseca, mamá"
     assert pt.correct("bien-lavadito", fixes) == "bien-lavadito"          # only the vocabulary's own phrases
+
+
+# ---- Galician: detected, kept, and translated by Claude (Amazon Translate can't translate from Galician) ----
+
+def test_a_galician_film_keeps_galician_and_gets_all_five_languages():
+    pt = load("prepare_transcript")
+    assert pt.spoken_language({"results": {"language_code": "gl-ES"}}) == "gl"
+    s3 = FakeS3({"processed/v1/transcript/streamdojo-v1.json": spanish_transcribe_json("gl-ES"),
+                 "processed/v1/transcript/streamdojo-v1.vtt": VTT})
+    pt._s3, pt._table = s3, FakeTable()
+    result = pt.handler({"videoId": "v1"}, None)
+    assert result["sourceLang"] == "gl" and result["targets"] == ["en", "fr", "es", "it", "el"]
+    assert "processed/v1/transcript/subtitles.gl.vtt" in s3.puts
+
+
+GALICIAN = """WEBVTT
+
+1
+00:00:23.000 --> 00:00:25.000
+Son Paula, son bióloga mariña.
+
+2
+00:01:48.000 --> 00:01:49.000
+Para atopar os niños.
+"""
+
+
+class FakeClaude:
+    def __init__(self, *answers):
+        self.answers, self.calls = list(answers), []
+
+    def converse(self, **kwargs):
+        self.calls.append(kwargs)
+        return {"output": {"message": {"content": [{"toolUse": {"input": {"lines": self.answers.pop(0)}}}]}}}
+
+
+def test_galician_subtitles_are_translated_by_claude_line_for_line():
+    tr = load("translate_subtitles")
+    s3 = FakeS3({"processed/v1/transcript/subtitles.gl.vtt": GALICIAN})
+    claude = FakeClaude(["I'm Paula, I'm a marine biologist.", "To find the nests."])
+    tr._s3, tr._table, tr._bedrock, tr.MODEL_ID = s3, FakeTable({("VOCAB", "LANG#gl"): {"keep": ["Paula"]}}), claude, "model"
+
+    class NoTranslate:
+        def translate_text(self, **kwargs):
+            raise AssertionError("Amazon Translate can't translate from Galician")
+
+    tr._translate = NoTranslate()
+    assert tr.handler({"videoId": "v1", "lang": "en", "sourceLang": "gl"}, None)["ok"] is True
+    out = s3.puts["processed/v1/transcript/subtitles.en.vtt"].decode()
+    assert "I'm Paula, I'm a marine biologist." in out and "To find the nests." in out
+    assert "00:01:48.000 --> 00:01:49.000" in out
+    system = claude.calls[0]["system"][0]["text"]
+    assert "from Galician into British English" in system and "Paula" in system
+
+
+def test_a_wrong_number_of_lines_is_retried_then_reported_not_written():
+    tr = load("translate_subtitles")
+    s3 = FakeS3({"processed/v1/transcript/subtitles.gl.vtt": GALICIAN})
+    tr._s3, tr._table, tr._bedrock, tr.MODEL_ID = s3, FakeTable(), FakeClaude(["one line only"], ["still one"]), "model"
+    assert tr.handler({"videoId": "v1", "lang": "fr", "sourceLang": "gl"}, None) == {"lang": "fr", "ok": False}
+    assert "processed/v1/transcript/subtitles.fr.vtt" not in s3.puts
+
+
+# ---- imported subtitles: used as they are; only missing languages are translated ----
+
+def test_imported_subtitles_become_tracks_and_the_transcript():
+    pt = load("prepare_transcript")
+    gl = "WEBVTT\n\n1\n00:00:23.000 --> 00:00:25.000\nSon Paula,\nson bióloga mariña.\n\n2\n01:01:48.500 --> 01:01:49.000\nPara atopar os niños.\n"
+    en = "WEBVTT\n\n1\n00:00:23.000 --> 00:00:25.000\nI'm Paula.\n"
+    s3 = FakeS3({"processed/v1/transcript/imported/gl.vtt": gl, "processed/v1/transcript/imported/en.vtt": en})
+    table = FakeTable({("VIDEO#v1", "META"): {"importedSubtitles": ["gl", "en"], "importMain": "gl"}})
+    pt._s3, pt._table = s3, table
+    result = pt.handler({"videoId": "v1", "transcribe": {"jobName": "", "imported": True}}, None)
+    assert result["sourceLang"] == "gl" and result["targets"] == ["fr", "es", "it", "el"]     # English was imported
+    assert s3.puts["processed/v1/transcript/subtitles.gl.vtt"].decode() == gl                  # used exactly as given
+    assert s3.puts["processed/v1/transcript/subtitles.en.vtt"].decode() == en
+    clean = json.loads(s3.puts["processed/v1/transcript/clean.json"])
+    assert clean["segments"] == [{"start": "00:23", "text": "Son Paula, son bióloga mariña."},
+                                 {"start": "61:48", "text": "Para atopar os niños."}]
+    values = table.updates[0]["ExpressionAttributeValues"]
+    assert values[":src"] == "gl" and values[":langs"] == {"gl", "en"}
+
+
+def test_a_reprocess_reimports_into_the_new_subtitle_version():
+    pt = load("prepare_transcript")
+    gl = "WEBVTT\n\n1\n00:00:23.000 --> 00:00:25.000\nSon Paula.\n"
+    s3 = FakeS3({"processed/v1/transcript/imported/gl.vtt": gl})
+    pt._s3 = s3
+    pt._table = FakeTable({("VIDEO#v1", "META"): {"importedSubtitles": ["gl"], "importMain": "gl"}})
+    pt.handler({"videoId": "v1", "transcribe": {"imported": True}, "subtitleVersion": 3}, None)
+    assert "processed/v1/transcript/subtitles.gl.v3.vtt" in s3.puts

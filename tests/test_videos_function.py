@@ -254,3 +254,48 @@ def test_about_this_film_is_saved_with_the_lesson_and_limited():
     videos = setup()
     videos.handler(event("creators", body=GOOD), None)
     assert "about" not in written(videos, "VIDEO#")                               # optional: nothing stored when empty
+
+
+# ---- subtitles the creator already has (.vtt): uploaded with the video ----
+
+GL = "WEBVTT\n\n1\n00:00:23.000 --> 00:00:25.000\nSon Paula, son bióloga mariña.\n"
+EN = "WEBVTT\n\n1\n00:00:23.000 --> 00:00:25.000\nI'm Paula, I'm a marine biologist.\n"
+
+
+class FakeMediaS3:
+    def __init__(self):
+        self.puts = {}
+
+    def put_object(self, Bucket, Key, Body, ContentType):
+        self.puts[Key] = Body.decode()
+
+
+def test_uploaded_subtitles_are_stored_and_the_main_language_recorded():
+    videos = setup()
+    videos.MEDIA_BUCKET, videos._s3_media = "media", FakeMediaS3()
+    body = {**GOOD, "subtitles": [{"lang": "gl", "text": "﻿" + GL, "main": True}, {"lang": "en", "text": EN}]}
+    assert videos.handler(event("creators", body=body), None)["statusCode"] == 201
+    lesson = written(videos, "VIDEO#")
+    assert lesson["importedSubtitles"] == ["gl", "en"] and lesson["importMain"] == "gl"
+    puts = videos._s3_media.puts
+    assert puts[f"processed/{lesson['videoId']}/transcript/imported/gl.vtt"] == GL               # byte-order mark removed
+    assert f"processed/{lesson['videoId']}/transcript/imported/en.vtt" in puts
+
+
+def test_a_single_subtitle_file_is_the_main_one():
+    videos = setup()
+    videos.MEDIA_BUCKET, videos._s3_media = "media", FakeMediaS3()
+    videos.handler(event("creators", body={**GOOD, "subtitles": [{"lang": "gl", "text": GL}]}), None)
+    assert written(videos, "VIDEO#")["importMain"] == "gl"
+
+
+def test_bad_subtitle_files_are_refused_before_anything_is_saved():
+    for subs in ([{"lang": "Galician", "text": GL}], [{"lang": "gl", "text": "just words"}],
+                 [{"lang": "gl", "text": GL, "main": True}, {"lang": "gl", "text": GL}],
+                 [{"lang": "gl", "text": GL}, {"lang": "en", "text": EN}],                    # which one is spoken?
+                 [{"lang": "gl", "text": GL, "main": True}, {"lang": "en", "text": EN, "main": True}],
+                 [{"lang": "gl", "text": GL * 20000}]):
+        videos = setup()
+        videos.MEDIA_BUCKET, videos._s3_media = "media", FakeMediaS3()
+        assert videos.handler(event("creators", body={**GOOD, "subtitles": subs}), None)["statusCode"] == 400
+        assert videos._ddb.items == {} and videos._s3_media.puts == {}

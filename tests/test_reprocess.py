@@ -104,7 +104,11 @@ def test_start_transcription_uses_the_reprocess_job_name():
         def start_transcription_job(self, **kwargs):
             self.job = kwargs
 
-    st._clients = {"transcribe": FakeTranscribe()}
+    class NoImports:
+        def get_item(self, Key):
+            return {}
+
+    st._clients = {"transcribe": FakeTranscribe(), "table": NoImports()}
     assert st.handler({"videoId": "v1", "jobName": "streamdojo-v1-r1"}, None)["jobName"] == "streamdojo-v1-r1"
     assert st.handler({"videoId": "v1"}, None)["jobName"] == "streamdojo-v1"
 

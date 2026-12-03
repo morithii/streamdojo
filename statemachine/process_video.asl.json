@@ -509,10 +509,23 @@
           "Next": "MarkCaptionsFailed"
         }
       ],
-      "Next": "WaitForTranscription",
+      "Next": "IsImported",
       "ResultSelector": {
-        "jobName.$": "$.Payload.jobName"
+        "jobName.$": "$.Payload.jobName",
+        "imported.$": "$.Payload.imported"
       }
+    },
+    "IsImported": {
+      "Type": "Choice",
+      "Comment": "The creator uploaded subtitles: skip Transcribe and use them",
+      "Choices": [
+        {
+          "Variable": "$.transcribe.imported",
+          "BooleanEquals": true,
+          "Next": "PrepareTranscript"
+        }
+      ],
+      "Default": "WaitForTranscription"
     },
     "WaitForTranscription": {
       "Type": "Wait",
@@ -599,7 +612,7 @@
       "Type": "Map",
       "Comment": "One translation per language, from the spoken language into the other four, all at the same time",
       "ItemsPath": "$.transcript.languages",
-      "MaxConcurrency": 4,
+      "MaxConcurrency": 5,
       "ItemSelector": {
         "videoId.$": "$.videoId",
         "sourceLang.$": "$.transcript.sourceLang",
@@ -657,7 +670,7 @@
     },
     "MarkCaptionsReady": {
       "Type": "Task",
-      "Comment": "READY only if all 5 languages exist (spoken language + 4 translations); otherwise PARTIAL",
+      "Comment": "READY once all 5 StreamDojo languages exist (a Galician film also keeps its Galician track: 6); otherwise PARTIAL",
       "Resource": "arn:aws:states:::dynamodb:updateItem",
       "Parameters": {
         "TableName": "${AppTableName}",
@@ -670,7 +683,7 @@
           }
         },
         "UpdateExpression": "SET captionStatus = :ready, stage = :stage, safetyCheckAt = :now",
-        "ConditionExpression": "size(subtitleLanguages) = :all",
+        "ConditionExpression": "size(subtitleLanguages) >= :all",
         "ExpressionAttributeValues": {
           ":ready": {
             "S": "READY"

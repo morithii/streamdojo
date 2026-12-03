@@ -42,10 +42,19 @@ class FakeTranscribe:
 
 # ---- start_transcription -------------------------------------------------------------------
 
-def starter(states):
+class NoImports:
+    """The lesson's META item: no subtitles were uploaded unless the test says so."""
+    def __init__(self, item=None):
+        self.item = item
+
+    def get_item(self, Key):
+        return {"Item": self.item} if self.item else {}
+
+
+def starter(states, lesson=None):
     m = load("start_transcription")
     m.MEDIA_BUCKET, m.ENVIRONMENT = "media", "dev"
-    m._clients = {"transcribe": FakeTranscribe(states)}
+    m._clients = {"transcribe": FakeTranscribe(states), "table": NoImports(lesson)}
     return m
 
 
@@ -54,7 +63,7 @@ def test_language_is_detected_from_the_five_streamdojo_languages():
     m.handler({"videoId": "v1"}, None)
     (_, job), = m._clients["transcribe"].calls
     assert job["IdentifyLanguage"] is True and "LanguageCode" not in job
-    assert {code.split("-")[0] for code in job["LanguageOptions"]} == {"en", "fr", "es", "it", "el"}
+    assert {code.split("-")[0] for code in job["LanguageOptions"]} == {"en", "fr", "es", "it", "el", "gl"}   # + Galician
     assert job["Subtitles"]["Formats"] == ["vtt"]
     assert job["Media"]["MediaFileUri"] == "s3://media/processed/v1/audio.m4a"
     assert "LanguageIdSettings" not in job                      # no vocabularies yet: nothing attached
@@ -143,7 +152,7 @@ def test_educators_see_words_and_status_for_every_language():
     assert spanish["terms"] == ["los de allá"]
     assert [(v["dialect"], v["state"]) for v in spanish["vocabularies"]] == [("es-ES", "READY"), ("es-US", "FAILED")]
     assert spanish["vocabularies"][1]["reason"] == "bad character"
-    assert [l["lang"] for l in body["languages"]] == ["en", "es", "fr", "it", "el"]
+    assert [l["lang"] for l in body["languages"]] == ["en", "es", "fr", "it", "el", "gl"]
 
 
 def test_only_educators_can_manage_vocabulary():
@@ -195,3 +204,10 @@ def test_lists_missing_from_a_save_are_kept_not_wiped():
     assert saved["corrections"] == [{"from": "toma seca", "to": "Tomaseca"}] and saved["keep"] == ["Tomaseca"]
     call(m, "PUT", "/vocabulary/{lang}", {"lang": "es"}, {"keep": []})                    # [] clears on purpose
     assert m._tables["app"].items[("VOCAB", "LANG#es")]["keep"] == []
+
+
+def test_imported_subtitles_mean_no_transcribe_job():
+    m = starter({}, lesson={"importedSubtitles": ["gl", "en"]})
+    result = m.handler({"videoId": "v1"}, None)
+    assert result == {"videoId": "v1", "jobName": "", "imported": True, "vocabularies": []}
+    assert m._clients["transcribe"].calls == []

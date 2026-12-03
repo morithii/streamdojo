@@ -392,6 +392,8 @@ Resources:
           UPLOAD_BUCKET: !Sub streamdojo-${Environment}-uploads-${AWS::AccountId}
           ALLOWED_ORIGIN: !Ref FrontendUrl
           EVENT_BUS_NAME: !Ref EventBus
+          # By name for the same reason as UPLOAD_BUCKET: a !Ref to the media bucket could close a loop
+          MEDIA_BUCKET: !Sub streamdojo-${Environment}-media-${AWS::AccountId}
       Policies:
         - Version: "2012-10-17"
           Statement:
@@ -399,6 +401,10 @@ Resources:
               Effect: Allow
               Action: dynamodb:PutItem
               Resource: !GetAtt AppTable.Arn
+            - Sid: StoreImportedSubtitles  # the creator's own .vtt files, and nothing else in the media bucket
+              Effect: Allow
+              Action: s3:PutObject
+              Resource: !Sub arn:${AWS::Partition}:s3:::streamdojo-${Environment}-media-${AWS::AccountId}/processed/*/transcript/imported/*
             - Sid: HideDeletedVideo       # read the lesson, mark it DELETED, take it out of every list
               Effect: Allow
               Action:
@@ -654,9 +660,14 @@ Resources:
       Environment:
         Variables:
           MEDIA_BUCKET: !Ref ProcessedBucket
+          TABLE_NAME: !Ref AppTable
       Policies:
         - Version: "2012-10-17"
           Statement:
+            - Sid: SeeIfSubtitlesWereImported   # imported subtitles mean there is nothing to transcribe
+              Effect: Allow
+              Action: dynamodb:GetItem
+              Resource: !GetAtt AppTable.Arn
             - Sid: StartTranscribeJobs      # Transcribe job ARNs aren't known in advance
               Effect: Allow
               Action: transcribe:StartTranscriptionJob
@@ -711,9 +722,16 @@ Resources:
         Variables:
           TABLE_NAME: !Ref AppTable
           MEDIA_BUCKET: !Ref ProcessedBucket
+          MODEL_ID: !Ref GenerationModelId    # Galician films: Amazon Translate can't translate from Galician
       Policies:
         - Version: "2012-10-17"
           Statement:
+            - Sid: TranslateGalicianWithClaude  # only this EU inference profile and the Anthropic models behind it
+              Effect: Allow
+              Action: bedrock:InvokeModel
+              Resource:
+                - !Sub arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${GenerationModelId}
+                - arn:aws:bedrock:*::foundation-model/anthropic.*
             - Sid: ReadEnglishWriteTranslations
               Effect: Allow
               Action:

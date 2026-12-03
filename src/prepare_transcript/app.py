@@ -20,6 +20,7 @@ TABLE_NAME = os.environ.get("TABLE_NAME", "")
 MEDIA_BUCKET = os.environ.get("MEDIA_BUCKET", "")
 
 LANGUAGES = ["en", "fr", "es", "it", "el"]   # every lesson gets subtitles in all five
+SPOKEN = LANGUAGES + ["gl"]                  # Galician films keep Galician subtitles, plus all five
 DEFAULT_LANGUAGE = "en"                      # used only if Transcribe reports no language
 
 _s3 = None
@@ -64,7 +65,7 @@ def spoken_language(transcribe_json):
     """'es-ES' -> 'es'. Transcribe puts the detected language in results.language_code."""
     code = transcribe_json.get("results", {}).get("language_code") or DEFAULT_LANGUAGE
     lang = code.split("-")[0].lower()
-    return lang if lang in LANGUAGES else DEFAULT_LANGUAGE
+    return lang if lang in SPOKEN else DEFAULT_LANGUAGE
 
 
 def load_corrections(lang):
@@ -107,8 +108,52 @@ def correct_vtt(vtt_text, corrections):
     return "\n\n".join(out)
 
 
+def vtt_segments(vtt_text):
+    """A WebVTT file -> [{"start": "mm:ss", "text": ...}] for ClipSensei (one segment per cue)."""
+    segments = []
+    for block in vtt_text.replace("\r\n", "\n").split("\n\n"):
+        lines = block.strip().split("\n")
+        timing = next((i for i, line in enumerate(lines) if "-->" in line), None)
+        text = " ".join(" ".join(lines[timing + 1:]).split()) if timing is not None else ""
+        if not text:
+            continue
+        parts = lines[timing].split("-->")[0].strip().split(":")
+        seconds = float(parts[-1]) + 60 * int(parts[-2]) + (3600 * int(parts[-3]) if len(parts) == 3 else 0)
+        segments.append({"start": mmss(seconds), "text": text})
+    return segments
+
+
+def import_subtitles(video_id, version):
+    """The creator uploaded subtitles: use them as they are (no Transcribe). The main one becomes ClipSensei's
+    transcript; every imported language becomes a subtitle track; only the missing languages get translated."""
+    prefix = f"processed/{video_id}/transcript"
+    lesson = table().get_item(Key={"PK": f"VIDEO#{video_id}", "SK": "META"})["Item"]
+    languages, main = list(lesson["importedSubtitles"]), lesson["importMain"]
+    for lang in languages:
+        vtt = s3().get_object(Bucket=MEDIA_BUCKET, Key=f"{prefix}/imported/{lang}.vtt")["Body"].read().decode("utf-8")
+        name = f"subtitles.{lang}.vtt" if not version else f"subtitles.{lang}.v{int(version)}.vtt"
+        s3().put_object(Bucket=MEDIA_BUCKET, Key=f"{prefix}/{name}", Body=vtt.encode("utf-8"),
+                        ContentType="text/vtt", CacheControl="no-cache")
+        if lang == main:
+            segments = vtt_segments(vtt)
+    clean = {"text": " ".join(s["text"] for s in segments), "segments": segments, "language": main, "imported": True}
+    s3().put_object(Bucket=MEDIA_BUCKET, Key=f"{prefix}/clean.json", Body=json.dumps(clean).encode(),
+                    ContentType="application/json")
+    table().update_item(
+        Key={"PK": f"VIDEO#{video_id}", "SK": "META"},
+        UpdateExpression="SET captionStatus = :t, transcriptPath = :p, sourceLanguage = :src ADD subtitleLanguages :langs",
+        ExpressionAttributeValues={":t": "TRANSCRIBED", ":p": f"{prefix}/clean.json", ":src": main,
+                                   ":langs": set(languages)},
+    )
+    targets = [lang for lang in LANGUAGES if lang not in languages]     # translate only what's missing
+    return {"videoId": video_id, "segments": len(segments), "sourceLang": main, "targets": targets,
+            "corrections": 0, "version": int(version) if version else None, "imported": languages}
+
+
 def handler(event, context):
     video_id = event["videoId"]
+    if (event.get("transcribe") or {}).get("imported"):
+        return import_subtitles(video_id, event.get("subtitleVersion"))
     prefix = f"processed/{video_id}/transcript"
     job = ((event.get("transcribe") or {}).get("jobName")   # set by StartTranscription in the workflow
            or event.get("jobName") or f"streamdojo-{video_id}")   # Transcribe names its files after the job
@@ -139,6 +184,6 @@ def handler(event, context):
         ExpressionAttributeValues={":t": "TRANSCRIBED", ":p": f"{prefix}/clean.json",
                                    ":src": source, ":lang": {source}},
     )
-    targets = [lang for lang in LANGUAGES if lang != source]   # always the other four
+    targets = [lang for lang in LANGUAGES if lang != source]   # the other four (all five for a Galician film)
     return {"videoId": video_id, "segments": len(clean["segments"]), "sourceLang": source, "targets": targets,
             "corrections": len(corrections), "version": int(version) if version else None}

@@ -12,8 +12,11 @@ import os
 import boto3
 
 MEDIA_BUCKET = os.environ.get("MEDIA_BUCKET", "")
+TABLE_NAME = os.environ.get("TABLE_NAME", "")
 ENVIRONMENT = os.environ.get("ENVIRONMENT", "dev")
-LANGUAGE_OPTIONS = ["en-GB", "en-US", "es-ES", "es-US", "fr-FR", "it-IT", "el-GR"]
+# The 5 StreamDojo languages, plus Galician: Lyfta films from Galicia are spoken in it, and without the
+# option Transcribe forces Galician into Spanish ("ninhos" -> "niños", "ovos" -> "osos")
+LANGUAGE_OPTIONS = ["en-GB", "en-US", "es-ES", "es-US", "fr-FR", "it-IT", "el-GR", "gl-ES"]
 
 _clients = {}
 
@@ -57,12 +60,25 @@ def job_request(video_id, vocabularies, job_name=None):
     return request
 
 
+def imported_subtitles(video_id):
+    """The languages of subtitle files the creator uploaded (empty if none) - then there's nothing to transcribe."""
+    if "table" not in _clients:
+        _clients["table"] = boto3.resource("dynamodb").Table(TABLE_NAME)
+    item = _clients["table"].get_item(Key={"PK": f"VIDEO#{video_id}", "SK": "META"}).get("Item") or {}
+    return list(item.get("importedSubtitles") or [])
+
+
 def handler(event, context):
     """Called with the whole workflow state; a re-process adds its own jobName."""
     video_id = event["videoId"]
+    imported = imported_subtitles(video_id)
+    if imported:                                 # the creator's own subtitles: nothing is misheard, nothing to wait for
+        print(json.dumps({"message": "using imported subtitles", "videoId": video_id, "languages": imported}))
+        return {"videoId": video_id, "jobName": "", "imported": True, "vocabularies": []}
     vocabularies = ready_vocabularies()
     request = job_request(video_id, vocabularies, event.get("jobName"))
     transcribe().start_transcription_job(**request)
     print(json.dumps({"message": "transcription started", "videoId": video_id, "job": request["TranscriptionJobName"],
                       "vocabularies": sorted(vocabularies)}))
-    return {"videoId": video_id, "jobName": request["TranscriptionJobName"], "vocabularies": sorted(vocabularies)}
+    return {"videoId": video_id, "jobName": request["TranscriptionJobName"], "imported": False,
+            "vocabularies": sorted(vocabularies)}

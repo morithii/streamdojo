@@ -27,6 +27,10 @@ REGION = os.environ.get("AWS_REGION", "eu-west-2")
 
 MAX_BYTES = 2 * 1024 ** 3                 # 2 GB per video
 MAX_ABOUT = 1500                          # "About this film": the creator's background for ClipSensei
+MEDIA_BUCKET = os.environ.get("MEDIA_BUCKET", "")
+MAX_SUBTITLE_FILES = 8
+MAX_SUBTITLE_CHARS = 500_000              # a WebVTT for a 1-hour film is ~100 KB
+LANGUAGE_CODE = re.compile(r"^[a-z]{2,3}(-[A-Za-z]{2,4})?$")   # any ISO 639 code: "gl", "es-US", "sgn"
 URL_EXPIRES_SECONDS = 15 * 60             # the upload form is valid for 15 minutes
 CONTENT_TYPES = {"video/mp4": "mp4", "video/quicktime": "mov"}
 
@@ -42,6 +46,17 @@ def table():
     if _table is None:
         _table = boto3.resource("dynamodb").Table(TABLE_NAME)
     return _table
+
+
+_s3_media = None
+
+
+def s3_media():
+    """Plain S3 client for writing imported subtitles (the other one is set up for signing browser uploads)."""
+    global _s3_media
+    if _s3_media is None:
+        _s3_media = boto3.client("s3")
+    return _s3_media
 
 
 def ddb():
@@ -116,7 +131,39 @@ def validate(body):
     about = str(body.get("about") or "").strip()
     if len(about) > MAX_ABOUT:
         return None, f"about must be at most {MAX_ABOUT} characters"
-    return {"title": title, "contentType": content_type, "fileSizeBytes": size, "about": about}, None
+    subtitles, error = validate_subtitles(body.get("subtitles"))
+    if error:
+        return None, error
+    return {"title": title, "contentType": content_type, "fileSizeBytes": size, "about": about,
+            "subtitles": subtitles}, None
+
+
+def validate_subtitles(raw):
+    """Subtitles the creator already has (e.g. Lyfta's own .vtt files): [{lang, text, main}].
+    With them, the pipeline skips Transcribe: nothing is misheard. Exactly one is the main text
+    (the language spoken in the film), which ClipSensei reads and the other languages are translated from."""
+    if not raw:
+        return [], None
+    if not isinstance(raw, list) or len(raw) > MAX_SUBTITLE_FILES:
+        return None, f"up to {MAX_SUBTITLE_FILES} subtitle files"
+    cleaned, seen = [], set()
+    for item in raw:
+        item = item if isinstance(item, dict) else {}
+        lang, text = str(item.get("lang") or "").strip(), str(item.get("text") or "").lstrip("\ufeff")
+        if not LANGUAGE_CODE.match(lang):
+            return None, "each subtitle file needs a language code, e.g. gl or en"
+        if lang in seen:
+            return None, f"two subtitle files are both marked {lang}"
+        if not text.startswith("WEBVTT") or "-->" not in text or len(text) > MAX_SUBTITLE_CHARS:
+            return None, f"the {lang} subtitles aren't a WebVTT (.vtt) file with timed lines"
+        seen.add(lang)
+        cleaned.append({"lang": lang, "text": text, "main": item.get("main") is True})
+    mains = [s for s in cleaned if s["main"]]
+    if len(cleaned) == 1 and not mains:
+        cleaned[0]["main"], mains = True, [cleaned[0]]
+    if len(mains) != 1:
+        return None, "mark exactly one subtitle file as the language spoken in the film"
+    return cleaned, None
 
 
 def create_video(user_id, body):
@@ -148,6 +195,9 @@ def create_video(user_id, body):
     }
     if values["about"]:                       # trusted background ClipSensei may use (it never invents beyond it)
         lesson["about"] = values["about"]
+    if values["subtitles"]:                   # the pipeline uses these instead of Transcribe
+        lesson["importedSubtitles"] = [s["lang"] for s in values["subtitles"]]
+        lesson["importMain"] = next(s["lang"] for s in values["subtitles"] if s["main"])
     reservation = {"PK": f"TITLE#{title_key(values['title'])}", "SK": "TITLE", "videoId": video_id,
                    "title": values["title"], "reservedAt": now}
     try:
@@ -162,6 +212,11 @@ def create_video(user_id, body):
             return response(409, {"code": "TITLE_TAKEN",
                                   "message": f"A lesson called “{values['title']}” already exists - choose a different title."})
         raise
+
+    # Imported subtitles go next to the transcript; the pipeline picks them up after the transcode
+    for sub in values["subtitles"]:
+        s3_media().put_object(Bucket=MEDIA_BUCKET, Key=f"processed/{video_id}/transcript/imported/{sub['lang']}.vtt",
+                              Body=sub["text"].encode("utf-8"), ContentType="text/vtt")
 
     # Signed upload form: S3 rejects anything bigger than 2 GB or of another type
     upload = s3().generate_presigned_post(

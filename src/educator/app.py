@@ -30,7 +30,7 @@ TRANSLATE_FUNCTION = os.environ.get("TRANSLATE_FUNCTION", "")
 PIPELINE_ARN = os.environ.get("PIPELINE_ARN", "")
 REPROCESS_MINUTES = 30                    # a second re-process can start after this, if the first got stuck
 MEDIA_PREFIX = "/media/"             # CloudFront serves the media bucket here (same paths the learner player uses)
-LANGUAGE_NAMES = {"en": "English", "fr": "Français", "es": "Español", "it": "Italiano", "el": "Ελληνικά"}
+LANGUAGE_NAMES = {"en": "English", "fr": "Français", "es": "Español", "it": "Italiano", "el": "Ελληνικά", "gl": "Galego"}
 MAX_OBJECTIVES = 5
 
 _tables = {}
@@ -442,7 +442,8 @@ def reject(video_id, body, user_id):
 # (partería, Tomaseca, Buenaventura...). One list per StreamDojo language; each list becomes one
 # Transcribe vocabulary per regional variant, because Transcribe needs a language code per vocabulary.
 # ---------------------------------------------------------------------------
-VOCAB_DIALECTS = {"en": ["en-GB", "en-US"], "es": ["es-ES", "es-US"], "fr": ["fr-FR"], "it": ["it-IT"], "el": ["el-GR"]}
+VOCAB_DIALECTS = {"en": ["en-GB", "en-US"], "es": ["es-ES", "es-US"], "fr": ["fr-FR"], "it": ["it-IT"], "el": ["el-GR"],
+                  "gl": ["gl-ES"]}
 MAX_TERMS = 300
 # Letters in any alphabet (no digits), joined by hyphens, apostrophes or full stops: "Buenaventura",
 # "los-de-allá", "O'Neill", "A.W.S." - characters Transcribe rejects would fail the whole vocabulary
