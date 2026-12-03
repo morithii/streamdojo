@@ -581,3 +581,9 @@ def test_checked_lines_drop_off_the_list():
     assert [l["index"] for l in body["linesToCheck"]] == [1]
     route = "/lessons/{videoId}"
     assert edu.handler(educator_event("educators", "PUT", route, {"videoId": "v1"}, {"checkedLines": ["x"]}), None)["statusCode"] == 400
+
+
+def test_the_line_check_never_turns_another_language_into_the_transcript_language():
+    m = load("generate_objectives")
+    prompt = m.CHECK_PROMPT.format(language="Spanish", limit=25)
+    assert "never \"correct\" it into Spanish" in prompt and "re-transcribe it in that language" in prompt

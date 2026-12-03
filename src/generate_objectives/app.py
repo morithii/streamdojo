@@ -330,6 +330,11 @@ surrounding lines or the topic of the film. For each one give: the line number, 
 ("'amar' (to love) doesn't fit - she is talking about the sea"), and your suggested corrected line in {language}
 when you're fairly sure of it (otherwise leave suggestion empty). Never flag names, regional dialect, or the
 natural hesitations and fragments of speech ("e", "pero", "um"). Flag at most {limit} lines - the clearest first.
+People often switch between languages, or speak a neighbouring language (Galician next to Spanish, Catalan, Portuguese):
+a word that is correct in the language actually being spoken is NOT misheard, so never "correct" it into {language}
+(Galician "traballo", "mariña", "noite", "orixinouse" are right as they are). Suggest only a fix in the language the
+speaker was using. If many lines are mostly in another language, start the first reason with "This film seems to be
+in <language> - re-transcribe it in that language before checking lines."
 You can't hear the audio: these are suggestions for the teacher to check by listening.
 Save the result with the save_lines_to_check tool - an empty list if nothing looks wrong."""
 
