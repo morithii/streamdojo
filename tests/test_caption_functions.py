@@ -232,3 +232,14 @@ def test_subtitle_files_are_never_cached_stale():
     result = tr.handler({"videoId": "v1", "lang": "en", "sourceLang": "es", "version": 2}, None)
     assert result["key"] == "processed/v1/transcript/subtitles.en.v2.vtt"         # an edited version: a new file name
     assert s3.cache[result["key"]] == "no-cache"
+
+
+def test_vocabulary_phrases_lose_transcribes_hyphens():
+    pt = load("prepare_transcript")
+    pt._table = FakeTable({("VOCAB", "LANG#es"): {"terms": ["Tomaseca", "los-de-allá", "los-de-acá"],
+                                                 "corrections": [{"from": "toma seca", "to": "Tomaseca"}]}})
+    fixes = pt.load_corrections("es")
+    assert pt.correct("los-de-allá lo están convidando, los-de-acá con Los-de-allá", fixes) == \
+        "los de allá lo están convidando, los de acá con los de allá"
+    assert pt.correct("Toma Seca, mamá", fixes) == "Tomaseca, mamá"
+    assert pt.correct("bien-lavadito", fixes) == "bien-lavadito"          # only the vocabulary's own phrases

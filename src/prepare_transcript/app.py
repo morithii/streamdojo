@@ -68,15 +68,24 @@ def spoken_language(transcribe_json):
 
 
 def load_corrections(lang):
-    """The educators' fixes for this language, longest first (so "toma seca fuerte" wins over "toma seca")."""
+    """The educators' fixes for this language, longest first (so "toma seca fuerte" wins over "toma seca").
+    Multi-word vocabulary phrases come back from Transcribe WITH their hyphens ("los-de-allá"), so each one
+    also becomes a fix back to normal spacing ("los de allá")."""
     item = table().get_item(Key={"PK": "VOCAB", "SK": f"LANG#{lang}"}).get("Item") or {}
     fixes = [f for f in item.get("corrections", []) if f.get("from") and f.get("to")]
-    return sorted(fixes, key=lambda f: len(f["from"]), reverse=True)
+    for term in item.get("terms", []):
+        if "-" in term:
+            fixes.append({"hyphenated": term, "to": term.replace("-", " ")})
+    return sorted(fixes, key=lambda f: len(f.get("from") or f["hyphenated"]), reverse=True)
 
 
 def correct(text, corrections):
     """Replace whole words/phrases only, ignoring case: "Toma Seca," -> "Tomaseca," but "tomaseca" is left alone."""
     for fix in corrections:
+        if "hyphenated" in fix:                  # "los-de-allá" exactly as Transcribe wrote it
+            pattern = re.compile(r"(?<!\w)" + re.escape(fix["hyphenated"]) + r"(?!\w)", re.IGNORECASE)
+            text = pattern.sub(lambda _match, right=fix["to"]: right, text)
+            continue
         words = [re.escape(word) for word in fix["from"].split()]
         pattern = re.compile(r"(?<!\w)" + r"\s+".join(words) + r"(?!\w)", re.IGNORECASE)
         text = pattern.sub(lambda _match, right=fix["to"]: right, text)
