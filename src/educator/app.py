@@ -126,6 +126,8 @@ def get_objectives(video_id):
                           "position": lesson.get("position"), "topicName": lesson.get("topicName"),
                           "objectivesStatus": lesson.get("objectivesStatus"), "objectives": objectives,
                           "sourceLanguage": lesson.get("sourceLanguage") or "en",          # the language actually spoken
+                          "spokenLanguage": lesson.get("spokenLanguage") or "",            # "" = detected automatically
+                          "languageWarning": lesson.get("languageWarning"),
                           "subtitleVersion": int(lesson.get("subtitleVersion") or 0),     # sent back when saving edits
                           # ClipSensei's extras: a warning if the transcript was unusable, notes for the
                           # teacher (educators only - never sent to learners) and unmarked reflection questions
@@ -713,6 +715,9 @@ def reprocess(video_id, body, user_id):
         return response(409, {"message": "The video itself isn't ready, so it can't be re-processed. Upload it again."})
     if mode == "draft" and (lesson.get("captionStatus") not in ("READY", "PARTIAL") or not lesson.get("transcriptPath")):
         return response(409, {"message": "There's no transcript to redraft from yet - re-transcribe instead."})
+    spoken = str(body.get("spokenLanguage") or "").strip()          # re-transcribe: "" = detect automatically
+    if spoken and not re.match(r"^[a-z]{2,3}(-[A-Za-z]{2,4})?$", spoken):
+        return response(400, {"message": "spokenLanguage must be a language code such as gl"})
     started = datetime.now(timezone.utc)
     cutoff = (started.timestamp() - REPROCESS_MINUTES * 60)
     stamp = started.strftime("%Y%m%d%H%M%S")
@@ -720,9 +725,11 @@ def reprocess(video_id, body, user_id):
         # One re-process at a time per lesson (a stuck one can be retried after REPROCESS_MINUTES)
         table(TABLE_NAME).update_item(
             Key=lesson_key,
-            UpdateExpression="SET reprocessStartedAt = :ts, reprocessMode = :m, reprocessBy = :u",
+            UpdateExpression=("SET reprocessStartedAt = :ts, reprocessMode = :m, reprocessBy = :u"
+                              + ("" if mode != "captions" else (", spokenLanguage = :spoken" if spoken else " REMOVE spokenLanguage"))),
             ConditionExpression="attribute_not_exists(reprocessStartedAt) OR reprocessStartedAt < :cutoff",
-            ExpressionAttributeValues={":ts": int(started.timestamp()), ":cutoff": int(cutoff), ":m": mode, ":u": user_id})
+            ExpressionAttributeValues={":ts": int(started.timestamp()), ":cutoff": int(cutoff), ":m": mode, ":u": user_id,
+                                       **({":spoken": spoken} if mode == "captions" and spoken else {})})
     except ClientError as error:
         if error.response["Error"]["Code"] != "ConditionalCheckFailedException":
             raise

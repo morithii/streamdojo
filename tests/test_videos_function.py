@@ -299,3 +299,11 @@ def test_bad_subtitle_files_are_refused_before_anything_is_saved():
         videos.MEDIA_BUCKET, videos._s3_media = "media", FakeMediaS3()
         assert videos.handler(event("creators", body={**GOOD, "subtitles": subs}), None)["statusCode"] == 400
         assert videos._ddb.items == {} and videos._s3_media.puts == {}
+
+
+def test_the_creator_can_say_which_language_is_spoken():
+    videos = setup()
+    videos.handler(event("creators", body={**GOOD, "spokenLanguage": "gl"}), None)
+    assert written(videos, "VIDEO#")["spokenLanguage"] == "gl"
+    videos = setup()
+    assert videos.handler(event("creators", body={**GOOD, "spokenLanguage": "Galician"}), None)["statusCode"] == 400

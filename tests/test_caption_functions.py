@@ -113,7 +113,8 @@ def test_spoken_language_is_read_from_transcribe_and_falls_back_to_english():
     assert pt.spoken_language({"results": {"language_code": "es-US"}}) == "es"
     assert pt.spoken_language({"results": {"language_code": "el-GR"}}) == "el"
     assert pt.spoken_language({"results": {}}) == "en"                        # older jobs: no code
-    assert pt.spoken_language({"results": {"language_code": "pt-BR"}}) == "en"  # not a StreamDojo language
+    assert pt.spoken_language({"results": {"language_code": "pt-BR"}}) == "pt"  # any language now, not just five
+    assert pt.spoken_language({"results": {"language_code": "es-ES"}}, chosen="gl") == "gl"   # the creator's choice wins
 
 
 def test_spanish_film_gets_spanish_subtitles_and_four_translation_targets():
@@ -334,3 +335,32 @@ def test_a_reprocess_reimports_into_the_new_subtitle_version():
     pt._table = FakeTable({("VIDEO#v1", "META"): {"importedSubtitles": ["gl"], "importMain": "gl"}})
     pt.handler({"videoId": "v1", "transcribe": {"imported": True}, "subtitleVersion": 3}, None)
     assert "processed/v1/transcript/subtitles.gl.v3.vtt" in s3.puts
+
+
+def test_an_unsure_guess_warns_the_educator_and_a_chosen_language_never_does():
+    pt = load("prepare_transcript")
+    unsure = {"results": {"language_identification": [{"code": "es-ES", "score": "0.4357"}, {"code": "gl-ES", "score": "0.38"}]}}
+    warning = pt.language_warning(unsure)
+    assert "es-ES" in warning and "44%" in warning
+    assert pt.language_warning({"results": {"language_identification": [{"code": "es-ES", "score": "0.93"}]}}) == ""
+    assert pt.language_warning(unsure, chosen="gl") == ""
+    assert pt.language_warning({"results": {}}) == ""
+
+
+def test_the_warning_is_saved_on_the_lesson():
+    pt = load("prepare_transcript")
+    raw = json.loads(spanish_transcribe_json())
+    raw["results"]["language_identification"] = [{"code": "es-ES", "score": "0.44"}]
+    s3 = FakeS3({"processed/v1/transcript/streamdojo-v1.json": json.dumps(raw),
+                 "processed/v1/transcript/streamdojo-v1.vtt": VTT})
+    table = FakeTable()
+    pt._s3, pt._table = s3, table
+    pt.handler({"videoId": "v1"}, None)
+    update = table.updates[0]
+    assert "languageWarning = :warn" in update["UpdateExpression"] and "44%" in update["ExpressionAttributeValues"][":warn"]
+    # a chosen language: no warning, and an old one is removed
+    table2 = FakeTable()
+    pt._table = table2
+    pt.handler({"videoId": "v1", "transcribe": {"language": "gl"}}, None)
+    assert table2.updates[0]["ExpressionAttributeValues"][":src"] == "gl"
+    assert table2.updates[0]["UpdateExpression"].endswith("REMOVE languageWarning")

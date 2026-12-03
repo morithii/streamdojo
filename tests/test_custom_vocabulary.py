@@ -209,5 +209,21 @@ def test_lists_missing_from_a_save_are_kept_not_wiped():
 def test_imported_subtitles_mean_no_transcribe_job():
     m = starter({}, lesson={"importedSubtitles": ["gl", "en"]})
     result = m.handler({"videoId": "v1"}, None)
-    assert result == {"videoId": "v1", "jobName": "", "imported": True, "vocabularies": []}
+    assert result == {"videoId": "v1", "jobName": "", "imported": True, "language": "", "vocabularies": []}
     assert m._clients["transcribe"].calls == []
+
+
+def test_a_chosen_language_is_used_exactly_with_its_vocabulary():
+    m = starter({"streamdojo-dev-gl-ES": "READY"}, lesson={"spokenLanguage": "gl"})
+    result = m.handler({"videoId": "v1"}, None)
+    (_, job), = m._clients["transcribe"].calls
+    assert job["LanguageCode"] == "gl-ES" and "IdentifyLanguage" not in job and "LanguageOptions" not in job
+    assert job["Settings"] == {"VocabularyName": "streamdojo-dev-gl-ES"}
+    assert result["language"] == "gl"
+
+
+def test_a_language_transcribe_cant_hear_falls_back_to_detection():
+    m = starter({}, lesson={"spokenLanguage": "qu"})                     # Quechua: upload subtitles instead
+    m.handler({"videoId": "v1"}, None)
+    (_, job), = m._clients["transcribe"].calls
+    assert job["IdentifyLanguage"] is True and "LanguageCode" not in job

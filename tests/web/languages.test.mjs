@@ -17,3 +17,13 @@ test("any ISO code is accepted, known ones get a friendly name", () => {
   assert.equal(languageName("gl"), "Galego");
   assert.equal(languageName("xh"), "XH");                 // unlisted, still works
 });
+
+import { spokenLanguageOptions, TRANSCRIBABLE } from "../../web/js/languages.js";
+
+test("the spoken-language list starts with automatic detection and only offers what Transcribe can hear", () => {
+  const options = spokenLanguageOptions("gl");
+  assert.deepEqual(options[0], { value: "", label: "Detect automatically", selected: false });
+  assert.ok(options.find((o) => o.value === "gl").selected);
+  assert.ok(!options.some((o) => o.value === "qu" || o.value === "sgn"));   // these need uploaded subtitles
+  assert.ok(TRANSCRIBABLE.has("gl") && !TRANSCRIBABLE.has("qu"));
+});

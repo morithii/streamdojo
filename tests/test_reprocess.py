@@ -137,3 +137,21 @@ def test_a_redraft_removes_old_draft_objectives_but_never_published_ones():
     go.remove_old_drafts("v1")
     assert sorted(app.deleted) == ["OBJ#obj1", "OBJ#obj4"] and keys.deleted == ["OBJ#obj4"]
     assert ("VIDEO#v1", "META") in app.items                                        # never the lesson itself
+
+
+def test_retranscribe_can_set_or_clear_the_spoken_language():
+    m = setup(lesson())
+
+    calls = []
+    original = m._tables["app"].update_item
+
+    def spy(**kwargs):
+        calls.append(kwargs)
+        return original(**kwargs)
+
+    m._tables["app"].update_item = spy
+    m.handler({"httpMethod": "POST", "resource": "/lessons/{videoId}/reprocess", "pathParameters": {"videoId": "v1"},
+               "body": json.dumps({"mode": "captions", "spokenLanguage": "gl"}),
+               "requestContext": {"authorizer": {"claims": {"sub": "edu-1", "cognito:groups": "educators"}}}}, None)
+    assert ", spokenLanguage = :spoken" in calls[0]["UpdateExpression"]
+    assert calls[0]["ExpressionAttributeValues"][":spoken"] == "gl"

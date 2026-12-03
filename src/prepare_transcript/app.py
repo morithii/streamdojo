@@ -61,11 +61,32 @@ def clean_transcript(transcribe_json):
     return {"text": full_text, "segments": segments}
 
 
-def spoken_language(transcribe_json):
-    """'es-ES' -> 'es'. Transcribe puts the detected language in results.language_code."""
+def spoken_language(transcribe_json, chosen=""):
+    """'es-ES' -> 'es'. The creator's choice wins; otherwise the language Transcribe detected (any language)."""
+    if chosen:
+        return chosen
     code = transcribe_json.get("results", {}).get("language_code") or DEFAULT_LANGUAGE
     lang = code.split("-")[0].lower()
-    return lang if lang in SPOKEN else DEFAULT_LANGUAGE
+    return lang if re.match(r"^[a-z]{2,3}$", lang) else DEFAULT_LANGUAGE
+
+
+LOW_CONFIDENCE = 0.6
+
+
+def language_warning(transcribe_json, chosen=""):
+    """A sentence for the educator when automatic detection was unsure (Paula's film: Spanish, 44%), else ""."""
+    if chosen:
+        return ""
+    scores = transcribe_json.get("results", {}).get("language_identification") or []
+    try:
+        best = max(scores, key=lambda s: float(s.get("score", 0)))
+    except ValueError:
+        return ""
+    score = float(best.get("score", 0))
+    if score >= LOW_CONFIDENCE:
+        return ""
+    return (f"Transcribe wasn't sure which language is spoken - it picked {best.get('code')}, only {round(score * 100)}% sure. "
+            "If that's wrong, choose the language under Re-process and re-transcribe.")
 
 
 def load_corrections(lang):
@@ -161,7 +182,9 @@ def handler(event, context):
 
     raw = s3().get_object(Bucket=MEDIA_BUCKET, Key=f"{prefix}/{job}.json")["Body"].read()
     transcribe_json = json.loads(raw)
-    source = spoken_language(transcribe_json)
+    chosen = (event.get("transcribe") or {}).get("language") or ""
+    source = spoken_language(transcribe_json, chosen)
+    warning = language_warning(transcribe_json, chosen)
     clean = clean_transcript(transcribe_json)
     corrections = load_corrections(source)
     if corrections:
@@ -180,9 +203,11 @@ def handler(event, context):
 
     table().update_item(
         Key={"PK": f"VIDEO#{video_id}", "SK": "META"},
-        UpdateExpression="SET captionStatus = :t, transcriptPath = :p, sourceLanguage = :src ADD subtitleLanguages :lang",
+        UpdateExpression=("SET captionStatus = :t, transcriptPath = :p, sourceLanguage = :src"
+                          + (", languageWarning = :warn" if warning else "") + " ADD subtitleLanguages :lang"
+                          + ("" if warning else " REMOVE languageWarning")),
         ExpressionAttributeValues={":t": "TRANSCRIBED", ":p": f"{prefix}/clean.json",
-                                   ":src": source, ":lang": {source}},
+                                   ":src": source, ":lang": {source}, **({":warn": warning} if warning else {})},
     )
     targets = [lang for lang in LANGUAGES if lang != source]   # the other four (all five for a Galician film)
     return {"videoId": video_id, "segments": len(clean["segments"]), "sourceLang": source, "targets": targets,

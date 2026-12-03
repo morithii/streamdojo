@@ -11,7 +11,7 @@ import { el, sensei } from "./dom.js";
 import { api } from "./api.js";
 import { deleteControl } from "./remove.js";
 import { checkVideo, firstVideo, formatBytes, titleFromFilename, videoType } from "./upload-file.js";
-import { LANGUAGES as ALL_LANGUAGES, guessLanguage, isLanguageCode, languageName } from "./languages.js";
+import { LANGUAGES as ALL_LANGUAGES, guessLanguage, isLanguageCode, languageName, spokenLanguageOptions } from "./languages.js";
 let pollTimer = null;
 
 // ---------------------------------------------------------------------------
@@ -345,6 +345,8 @@ export async function renderCreate(app, user) {
   });
   title.addEventListener("input", () => { titleWasSuggested = false; });
   const picker = subtitlePicker();
+  const spoken = el("select", { ariaLabel: "Language spoken in the film" },
+    ...spokenLanguageOptions().map((o) => el("option", { value: o.value, selected: o.selected }, o.label)));
 
   const button = el("button", {
     className: "btn big",
@@ -361,7 +363,7 @@ export async function renderCreate(app, user) {
         const created = await api("/videos", {
           method: "POST",
           body: { title: title.value.trim(), contentType: videoType(video), fileSizeBytes: video.size, about: about.value.trim(),
-                  subtitles: subs.subtitles },
+                  subtitles: subs.subtitles, spokenLanguage: spoken.value },
         });
         await uploadToS3(created.upload, video, (fraction) => {
           zone.progress(fraction, fraction * video.size, video.size);
@@ -371,6 +373,7 @@ export async function renderCreate(app, user) {
         title.value = "";
         about.value = "";
         picker.reset();
+        spoken.value = "";
         titleWasSuggested = false;
         zone.reset();
         await renderUploads(list, isEducator);
@@ -395,6 +398,9 @@ export async function renderCreate(app, user) {
       el("section", { className: "upload" },
         zone.node,
         picker.node,
+        el("label", { className: "field" }, el("span", {}, "Language spoken in the film"), spoken,
+          el("small", {}, "Choose it if you know it - especially when people switch between languages, which confuses ",
+            "automatic detection. Not listed (e.g. Quechua, sign language)? Upload subtitles above instead.")),
         el("label", { className: "field" }, el("span", {}, "Lesson title"), title),
         el("label", { className: "field" }, el("span", {}, "About this film (optional)"), about,
           el("small", {}, "Background for the teacher notes. ClipSensei uses only what you write here and what is said in the video - it never guesses.")),

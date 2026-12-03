@@ -134,8 +134,11 @@ def validate(body):
     subtitles, error = validate_subtitles(body.get("subtitles"))
     if error:
         return None, error
+    spoken = str(body.get("spokenLanguage") or "").strip()       # "" = detect automatically
+    if spoken and not LANGUAGE_CODE.match(spoken):
+        return None, "spokenLanguage must be a language code such as gl, or empty to detect it"
     return {"title": title, "contentType": content_type, "fileSizeBytes": size, "about": about,
-            "subtitles": subtitles}, None
+            "subtitles": subtitles, "spokenLanguage": spoken}, None
 
 
 def validate_subtitles(raw):
@@ -195,6 +198,8 @@ def create_video(user_id, body):
     }
     if values["about"]:                       # trusted background ClipSensei may use (it never invents beyond it)
         lesson["about"] = values["about"]
+    if values["spokenLanguage"]:              # the creator said which language is spoken: Transcribe doesn't guess
+        lesson["spokenLanguage"] = values["spokenLanguage"]
     if values["subtitles"]:                   # the pipeline uses these instead of Transcribe
         lesson["importedSubtitles"] = [s["lang"] for s in values["subtitles"]]
         lesson["importMain"] = next(s["lang"] for s in values["subtitles"] if s["main"])

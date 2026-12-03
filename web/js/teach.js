@@ -14,6 +14,7 @@ import { api } from "./api.js";
 import { lessonPlayer } from "./player.js";
 import { deleteControl } from "./remove.js";
 import { changedCues, cueAt, mmss, parseCues } from "./vtt.js";
+import { spokenLanguageOptions } from "./languages.js";
 
 const MAX_OBJECTIVES = 5;
 const enc = encodeURIComponent;
@@ -391,13 +392,16 @@ function subtitleEditor(lesson, videoId, player, reload) {
 function reprocessPanel(lesson, videoId) {
   if (lesson.objectivesStatus === "PUBLISHED") return null;   // learners' reviews depend on a published lesson's questions
   const status = el("p", { className: "status", role: "status" });
+  const spoken = el("select", { ariaLabel: "Language spoken in the film" },
+    ...spokenLanguageOptions(lesson.spokenLanguage || "").map((o) => el("option", { value: o.value, selected: o.selected }, o.label)));
   const run = (mode, question) => async (event) => {
     if (!confirm(question)) return;
     const buttons = event.target.closest("section").querySelectorAll("button");
     buttons.forEach((b) => { b.disabled = true; });
     status.textContent = "Starting…";
     try {
-      const result = await api(`/lessons/${enc(videoId)}/reprocess`, { method: "POST", body: { mode } });
+      const result = await api(`/lessons/${enc(videoId)}/reprocess`, { method: "POST",
+        body: mode === "captions" ? { mode, spokenLanguage: spoken.value } : { mode } });
       status.textContent = `${result.message} Progress shows on the Creator page; reload this page when it's done.`;
     } catch (error) {
       status.textContent = error.message;
@@ -408,6 +412,8 @@ function reprocessPanel(lesson, videoId) {
     el("h2", {}, "Re-process this draft"),
     el("p", { className: "meta" }, "Use these after fixing subtitles or adding vocabulary. ClipSensei's new draft replaces ",
       "every objective on this page - including ones you added or edited. The video and its safety check are kept."),
+    lesson.languageWarning ? el("p", { className: "safety unchecked", role: "alert" }, "⚠ ", lesson.languageWarning) : null,
+    el("label", { className: "field" }, el("span", {}, "Language spoken in the film (used when re-transcribing)"), spoken),
     el("div", { className: "row-input" },
       el("button", { className: "btn ghost", onclick: run("draft", "Replace all objectives with a new ClipSensei draft from the current subtitles?") },
         "↻ Redraft questions"),
@@ -540,6 +546,7 @@ export async function renderReview(app, videoId) {
       titleStatus,
       suggestion,
       draftWarningPanel(lesson),
+      lesson.languageWarning ? el("p", { className: "safety unchecked", role: "alert" }, "⚠ ", lesson.languageWarning) : null,
       safetyPanel(lesson, seek),
       watch,
       subtitleEditor(lesson, videoId, player, reload),

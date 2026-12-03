@@ -17,7 +17,11 @@ TABLE_NAME = os.environ.get("TABLE_NAME", "")
 MEDIA_BUCKET = os.environ.get("MEDIA_BUCKET", "")
 MODEL_ID = os.environ.get("MODEL_ID", "")
 # Amazon Translate can translate FROM these; anything else (Galician) goes through Claude on Bedrock
-TRANSLATE_SOURCES = {"en", "es", "fr", "it", "el"}
+TRANSLATE_SOURCES = {  # every source language Amazon Translate supports (docs.aws.amazon.com/translate, what-is-languages)
+    "af", "sq", "am", "ar", "hy", "az", "bn", "bs", "bg", "ca", "zh", "hr", "cs", "da", "fa", "nl", "en", "et", "tl",
+    "fi", "fr", "ka", "de", "el", "gu", "ht", "ha", "he", "hi", "hu", "is", "id", "ga", "it", "ja", "kn", "kk", "ko",
+    "lv", "lt", "mk", "ms", "ml", "mt", "mr", "mn", "no", "ps", "pl", "pt", "pa", "ro", "ru", "sr", "si", "sk", "sl",
+    "so", "es", "sw", "sv", "ta", "te", "th", "tr", "uk", "ur", "uz", "vi", "cy"}
 LANGUAGE_NAMES = {"en": "British English", "es": "Spanish (Spain)", "fr": "French", "it": "Italian", "el": "Greek",
                   "gl": "Galician"}
 BEDROCK_BATCH = 60                               # subtitle lines per request

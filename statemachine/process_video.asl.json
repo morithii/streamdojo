@@ -512,7 +512,8 @@
       "Next": "IsImported",
       "ResultSelector": {
         "jobName.$": "$.Payload.jobName",
-        "imported.$": "$.Payload.imported"
+        "imported.$": "$.Payload.imported",
+        "language.$": "$.Payload.language"
       }
     },
     "IsImported": {

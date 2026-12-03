@@ -24,6 +24,17 @@ const BY_ENGLISH_NAME = {
 
 export const languageName = (code) => NAMES[code] || String(code || "").toUpperCase();
 
+// Languages Amazon Transcribe can hear (StreamDojo chooses the variant). Others need subtitles uploaded.
+export const TRANSCRIBABLE = new Set(["en", "es", "fr", "it", "el", "gl", "pt", "de", "nl", "ca", "eu", "fi", "no", "sv",
+  "da", "pl", "ro", "tr", "ru", "uk", "ar", "fa", "he", "zh", "ja", "ko", "hi", "bn", "am", "so", "sw", "lg", "tl", "id",
+  "vi", "th"]);
+
+// <option>s for "Language spoken in the film": detect automatically, then every language Transcribe can hear
+export function spokenLanguageOptions(selected = "") {
+  return [["", "Detect automatically"], ...LANGUAGES.filter(([code]) => TRANSCRIBABLE.has(code))]
+    .map(([code, name]) => ({ value: code, label: code ? `${name} (${code})` : name, selected: code === selected }));
+}
+
 // A language code is 2-3 letters, optionally with a region: "gl", "es-US", "sgn"
 export const isLanguageCode = (code) => /^[a-z]{2,3}(-[A-Za-z]{2,4})?$/.test(String(code || ""));
 
