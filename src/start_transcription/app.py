@@ -42,9 +42,9 @@ def ready_vocabularies():
     return settings
 
 
-def job_request(video_id, vocabularies):
+def job_request(video_id, vocabularies, job_name=None):
     request = {
-        "TranscriptionJobName": f"streamdojo-{video_id}",
+        "TranscriptionJobName": job_name or f"streamdojo-{video_id}",   # a re-process needs a new, unique name
         "IdentifyLanguage": True,
         "LanguageOptions": LANGUAGE_OPTIONS,
         "Media": {"MediaFileUri": f"s3://{MEDIA_BUCKET}/processed/{video_id}/audio.m4a"},
@@ -58,8 +58,11 @@ def job_request(video_id, vocabularies):
 
 
 def handler(event, context):
+    """Called with the whole workflow state; a re-process adds its own jobName."""
     video_id = event["videoId"]
     vocabularies = ready_vocabularies()
-    transcribe().start_transcription_job(**job_request(video_id, vocabularies))
-    print(json.dumps({"message": "transcription started", "videoId": video_id, "vocabularies": sorted(vocabularies)}))
-    return {"videoId": video_id, "vocabularies": sorted(vocabularies)}
+    request = job_request(video_id, vocabularies, event.get("jobName"))
+    transcribe().start_transcription_job(**request)
+    print(json.dumps({"message": "transcription started", "videoId": video_id, "job": request["TranscriptionJobName"],
+                      "vocabularies": sorted(vocabularies)}))
+    return {"videoId": video_id, "jobName": request["TranscriptionJobName"], "vocabularies": sorted(vocabularies)}

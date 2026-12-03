@@ -101,7 +101,9 @@ def correct_vtt(vtt_text, corrections):
 def handler(event, context):
     video_id = event["videoId"]
     prefix = f"processed/{video_id}/transcript"
-    job = f"streamdojo-{video_id}"               # Transcribe names its files after the job
+    job = ((event.get("transcribe") or {}).get("jobName")   # set by StartTranscription in the workflow
+           or event.get("jobName") or f"streamdojo-{video_id}")   # Transcribe names its files after the job
+    version = event.get("subtitleVersion")       # a re-process writes a new version, so no cache serves the old one
 
     raw = s3().get_object(Bucket=MEDIA_BUCKET, Key=f"{prefix}/{job}.json")["Body"].read()
     transcribe_json = json.loads(raw)
@@ -117,7 +119,8 @@ def handler(event, context):
                     Body=json.dumps(clean).encode(), ContentType="application/json")
 
     vtt = s3().get_object(Bucket=MEDIA_BUCKET, Key=f"{prefix}/{job}.vtt")["Body"].read().decode("utf-8")
-    s3().put_object(Bucket=MEDIA_BUCKET, Key=f"{prefix}/subtitles.{source}.vtt",
+    name = f"subtitles.{source}.vtt" if not version else f"subtitles.{source}.v{int(version)}.vtt"
+    s3().put_object(Bucket=MEDIA_BUCKET, Key=f"{prefix}/{name}",
                     Body=correct_vtt(vtt, corrections).encode("utf-8"), ContentType="text/vtt",
                     CacheControl="no-cache")     # an educator may edit it later: never let a cache keep an old copy
 
@@ -129,4 +132,4 @@ def handler(event, context):
     )
     targets = [lang for lang in LANGUAGES if lang != source]   # always the other four
     return {"videoId": video_id, "segments": len(clean["segments"]), "sourceLang": source, "targets": targets,
-            "corrections": len(corrections)}
+            "corrections": len(corrections), "version": int(version) if version else None}

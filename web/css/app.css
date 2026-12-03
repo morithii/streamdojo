@@ -570,3 +570,8 @@ a.btn { display: inline-block; text-decoration: none; margin-top: 1rem; }
 .cue.edited { border-left-color: var(--partial); }
 .cue.edited textarea { outline: 1px solid var(--partial); }
 .cue[hidden] { display: none; }
+
+/* Re-process a draft (review page) */
+.reprocess { border: 1px dashed var(--line); border-radius: var(--radius); padding: 1rem 1.2rem; margin: 1rem 0; max-width: 860px; }
+.reprocess h2 { font-size: 1.1rem; }
+.reprocess .row-input { display: flex; flex-wrap: wrap; gap: 0.6rem; }

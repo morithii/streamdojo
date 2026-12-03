@@ -7,8 +7,31 @@ STATES = ASL["States"]
 
 
 def test_starts_by_parsing_the_upload_event():
-    assert ASL["StartAt"] == "ParseUploadEvent"
+    # an upload event (no "reprocess" field) goes straight to the original first step
+    assert ASL["StartAt"] == "IsReprocess"
+    assert STATES["IsReprocess"]["Default"] == "ParseUploadEvent"
     assert STATES["ParseUploadEvent"]["Next"] == "MarkProcessing"
+
+
+def test_a_reprocess_enters_past_the_transcode_and_keeps_the_safety_check():
+    route = {c["StringEquals"]: c["Next"] for c in STATES["ReprocessRoute"]["Choices"]}
+    assert route == {"draft": "MarkDrafting", "captions": "ResetCaptions"}
+    assert STATES["ResetCaptions"]["Next"] == "StartTranscription"
+    assert "REMOVE subtitleLanguages" in STATES["ResetCaptions"]["Parameters"]["UpdateExpression"]
+    # Rekognition isn't re-run or overwritten: a re-process skips straight to drafting
+    first = STATES["WasSafetyCheckStarted"]["Choices"][0]
+    assert first == {"Variable": "$.reprocess", "IsPresent": True, "Next": "MarkDrafting"}
+    # every choice target exists
+    for name, state in STATES.items():
+        for target in [c["Next"] for c in state.get("Choices", [])] + [state.get("Default")]:
+            assert target is None or target in STATES, f"{name} -> {target}"
+
+
+def test_the_transcribe_job_name_and_subtitle_version_travel_through_the_workflow():
+    assert STATES["StartTranscription"]["ResultPath"] == "$.transcribe"
+    assert STATES["CheckTranscription"]["Parameters"]["TranscriptionJobName.$"] == "$.transcribe.jobName"
+    assert STATES["PrepareTranscript"]["Parameters"]["Payload.$"] == "$"
+    assert STATES["TranslateAll"]["ItemSelector"]["version.$"] == "$.transcript.version"
 
 
 def test_duplicate_events_stop_quietly():
@@ -66,7 +89,8 @@ def test_transcription_is_started_by_a_lambda_that_can_attach_vocabularies():
     assert start["Next"] == "WaitForTranscription"
     prep = STATES["PrepareTranscript"]
     assert prep["ResultPath"] == "$.transcript"
-    assert prep["ResultSelector"] == {"sourceLang.$": "$.Payload.sourceLang", "languages.$": "$.Payload.targets"}
+    assert prep["ResultSelector"] == {"sourceLang.$": "$.Payload.sourceLang", "languages.$": "$.Payload.targets",
+                                      "version.$": "$.Payload.version"}
 
 
 

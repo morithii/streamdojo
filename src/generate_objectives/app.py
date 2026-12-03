@@ -254,10 +254,23 @@ def ask_clipsensei(text, minutes):
     return data, response.get("usage", {})
 
 
+def remove_old_drafts(video_id):
+    """A redraft replaces the previous draft completely - including objectives the educator added -
+    so old and new questions never mix. Published objectives are never touched (learners rely on them)."""
+    from boto3.dynamodb.conditions import Key
+    for name in (TABLE_NAME, KEYS_TABLE_NAME):
+        items = table(name).query(KeyConditionExpression=Key("PK").eq(f"VIDEO#{video_id}") & Key("SK").begins_with("OBJ#"))["Items"]
+        for item in items:
+            if item["SK"].startswith("OBJ#") and item.get("status") != "PUBLISHED":
+                table(name).delete_item(Key={"PK": item["PK"], "SK": item["SK"]})
+
+
 def handler(event, context):
     video_id = event["videoId"]
     lesson_key = {"PK": f"VIDEO#{video_id}", "SK": "META"}
     lesson = table(TABLE_NAME).get_item(Key=lesson_key)["Item"]
+    if lesson.get("objectivesStatus") == "PUBLISHED":
+        raise ValueError("This lesson is published - its objectives are edited by an educator, never redrafted")
     clean = json.loads(client("s3").get_object(Bucket=MEDIA_BUCKET, Key=lesson["transcriptPath"])["Body"].read())
 
     data, tokens_in, tokens_out = {}, 0, 0
@@ -273,6 +286,7 @@ def handler(event, context):
 
     unusable = is_unusable(data)
     objectives = [] if unusable else data["objectives"]     # never keep objectives from an unusable transcript
+    remove_old_drafts(video_id)                              # only after a valid draft arrived: a failure keeps the old one
     for number, obj in enumerate(objectives, start=1):
         objective_id = f"obj{number}"
         table(TABLE_NAME).put_item(Item={           # what learners may see: prompts only
@@ -294,6 +308,7 @@ def handler(event, context):
         extra_values[":warn"] = text(data.get("unusableReason"), 500)
     else:
         remove.append("draftWarning")
+    remove.append("reprocessStartedAt")             # a re-process (if any) has finished: allow the next one
     teacher_notes = None if unusable else clean_teacher_notes(data)
     if teacher_notes:
         extra_set.append("teacherNotes = :notes")

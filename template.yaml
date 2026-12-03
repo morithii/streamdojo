@@ -828,10 +828,15 @@ Resources:
                 - dynamodb:GetItem
                 - dynamodb:PutItem
                 - dynamodb:UpdateItem
+                - dynamodb:Query            # a redraft finds the old draft objectives...
+                - dynamodb:DeleteItem       # ...and replaces them (never published ones)
               Resource: !GetAtt AppTable.Arn
             - Sid: WriteAnswerKeys
               Effect: Allow
-              Action: dynamodb:PutItem
+              Action:
+                - dynamodb:PutItem
+                - dynamodb:Query            # a redraft replaces the old draft answer keys
+                - dynamodb:DeleteItem
               Resource: !GetAtt AnswerKeysTable.Arn
 
   # Educator API: review queue, view/edit objectives with answer keys, publish
@@ -850,9 +855,14 @@ Resources:
           ALLOWED_ORIGIN: !Ref FrontendUrl
           MEDIA_BUCKET: !Ref ProcessedBucket
           TRANSLATE_FUNCTION: !Ref TranslateSubtitlesFunction
+          PIPELINE_ARN: !Ref ProcessVideoStateMachine
       Policies:
         - Version: "2012-10-17"
           Statement:
+            - Sid: ReprocessLessons         # re-run the video pipeline for one lesson (redraft / re-transcribe)
+              Effect: Allow
+              Action: states:StartExecution
+              Resource: !Ref ProcessVideoStateMachine
             - Sid: EditSubtitlesAndTranscript    # read and write subtitle versions + ClipSensei's transcript only
               Effect: Allow
               Action:
@@ -895,6 +905,12 @@ Resources:
                 - transcribe:DeleteVocabulary
               Resource: !Sub arn:${AWS::Partition}:transcribe:${AWS::Region}:${AWS::AccountId}:vocabulary/streamdojo-${Environment}-*
       Events:
+        ReprocessLesson:
+          Type: Api
+          Properties:
+            RestApiId: !Ref StreamDojoApi
+            Path: /lessons/{videoId}/reprocess
+            Method: post
         SaveSubtitles:
           Type: Api
           Properties:

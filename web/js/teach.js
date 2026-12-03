@@ -363,6 +363,36 @@ function subtitleEditor(lesson, videoId, player, reload) {
   );
 }
 
+// Re-process a draft: redraft the questions from the (edited) transcript, or re-transcribe first
+function reprocessPanel(lesson, videoId) {
+  if (lesson.objectivesStatus === "PUBLISHED") return null;   // learners' reviews depend on a published lesson's questions
+  const status = el("p", { className: "status", role: "status" });
+  const run = (mode, question) => async (event) => {
+    if (!confirm(question)) return;
+    const buttons = event.target.closest("section").querySelectorAll("button");
+    buttons.forEach((b) => { b.disabled = true; });
+    status.textContent = "Starting…";
+    try {
+      const result = await api(`/lessons/${enc(videoId)}/reprocess`, { method: "POST", body: { mode } });
+      status.textContent = `${result.message} Progress shows on the Creator page; reload this page when it's done.`;
+    } catch (error) {
+      status.textContent = error.message;
+      buttons.forEach((b) => { b.disabled = false; });
+    }
+  };
+  return el("section", { className: "reprocess" },
+    el("h2", {}, "Re-process this draft"),
+    el("p", { className: "meta" }, "Use these after fixing subtitles or adding vocabulary. ClipSensei's new draft replaces ",
+      "every objective on this page - including ones you added or edited. The video and its safety check are kept."),
+    el("div", { className: "row-input" },
+      el("button", { className: "btn ghost", onclick: run("draft", "Replace all objectives with a new ClipSensei draft from the current subtitles?") },
+        "↻ Redraft questions"),
+      el("button", { className: "btn ghost", onclick: run("captions", "Re-transcribe with the latest vocabulary, rebuild every subtitle language, then redraft? Subtitle edits on this lesson will be replaced.") },
+        "↻ Re-transcribe and redraft")),
+    status,
+  );
+}
+
 export async function renderReview(app, videoId) {
   const lesson = await api(`/lessons/${enc(videoId)}/objectives`);
   const reload = () => renderReview(app, videoId);
@@ -496,6 +526,7 @@ export async function renderReview(app, videoId) {
       list,
       addButton,
       reflectionEditor(lesson, videoId),
+      reprocessPanel(lesson, videoId),
       el("div", { className: "decision" }, publishPanel, rejectPanel),
       el("section", { className: "danger-zone" },
         el("h2", {}, "Remove this lesson"),

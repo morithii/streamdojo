@@ -1,0 +1,135 @@
+"""Re-processing a lesson that isn't published yet (fake AWS, no calls)."""
+import importlib.util
+import json
+from pathlib import Path
+
+from botocore.exceptions import ClientError
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "src" / name / "app.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class FakeTable:
+    def __init__(self, items=None):
+        self.items = {(i["PK"], i["SK"]): dict(i) for i in (items or [])}
+
+    def get_item(self, Key):
+        item = self.items.get((Key["PK"], Key["SK"]))
+        return {"Item": dict(item)} if item else {}
+
+    def update_item(self, Key, UpdateExpression, ExpressionAttributeValues, ConditionExpression=None, **kwargs):
+        item = self.items[(Key["PK"], Key["SK"])]
+        if ConditionExpression and "reprocessStartedAt" in ConditionExpression and \
+                item.get("reprocessStartedAt", -1) >= ExpressionAttributeValues[":cutoff"]:
+            raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "UpdateItem")
+        item.update(reprocessStartedAt=ExpressionAttributeValues[":ts"], reprocessMode=ExpressionAttributeValues[":m"])
+
+
+class FakeStepFunctions:
+    def __init__(self):
+        self.runs = []
+
+    def start_execution(self, stateMachineArn, name, input):
+        self.runs.append((stateMachineArn, name, json.loads(input)))
+
+
+def lesson(**extra):
+    return {"PK": "VIDEO#v1", "SK": "META", "processingStatus": "READY", "objectivesStatus": "DRAFT_READY",
+            "captionStatus": "READY", "transcriptPath": "processed/v1/transcript/clean.json", **extra}
+
+
+def setup(item):
+    m = load("educator")
+    m.TABLE_NAME, m.PIPELINE_ARN = "app", "arn:pipeline"
+    m._tables = {"app": FakeTable([item])}
+    m._clients = {"stepfunctions": FakeStepFunctions()}
+    return m
+
+
+def reprocess(m, mode, groups="educators"):
+    return m.handler({"httpMethod": "POST", "resource": "/lessons/{videoId}/reprocess", "pathParameters": {"videoId": "v1"},
+                      "body": json.dumps({"mode": mode}),
+                      "requestContext": {"authorizer": {"claims": {"sub": "edu-1", "cognito:groups": groups}}}}, None)
+
+
+def test_redraft_starts_the_pipeline_in_draft_mode():
+    m = setup(lesson())
+    assert reprocess(m, "draft")["statusCode"] == 202
+    (arn, name, run), = m._clients["stepfunctions"].runs
+    assert arn == "arn:pipeline" and name.startswith("reprocess-v1") and run == {"videoId": "v1", "reprocess": "draft"}
+
+
+def test_retranscribe_gets_a_new_job_name_and_the_next_subtitle_version():
+    m = setup(lesson(subtitleVersion=2))
+    assert reprocess(m, "captions")["statusCode"] == 202
+    run = m._clients["stepfunctions"].runs[0][2]
+    assert run["reprocess"] == "captions" and run["jobName"].startswith("streamdojo-v1-r") and run["subtitleVersion"] == 3
+
+
+def test_published_lessons_and_unready_videos_are_refused():
+    assert reprocess(setup(lesson(objectivesStatus="PUBLISHED")), "draft")["statusCode"] == 409
+    assert reprocess(setup(lesson(processingStatus="FAILED")), "captions")["statusCode"] == 409
+    assert reprocess(setup(lesson(captionStatus="FAILED")), "draft")["statusCode"] == 409       # no transcript yet
+    assert reprocess(setup(lesson(captionStatus="FAILED")), "captions")["statusCode"] == 202    # ...but this fixes it
+
+
+def test_only_one_reprocess_at_a_time():
+    m = setup(lesson())
+    assert reprocess(m, "draft")["statusCode"] == 202
+    assert reprocess(m, "draft")["statusCode"] == 409
+    assert len(m._clients["stepfunctions"].runs) == 1
+
+
+def test_bad_mode_and_non_educators_are_refused():
+    m = setup(lesson())
+    assert reprocess(m, "everything")["statusCode"] == 400
+    assert reprocess(m, "draft", groups="creators")["statusCode"] == 403
+
+
+# ---- the pipeline's Lambdas honour a re-process ----
+
+def test_start_transcription_uses_the_reprocess_job_name():
+    st = load("start_transcription")
+
+    class FakeTranscribe:
+        def get_vocabulary(self, VocabularyName):
+            raise RuntimeError("NotFound")
+
+        def start_transcription_job(self, **kwargs):
+            self.job = kwargs
+
+    st._clients = {"transcribe": FakeTranscribe()}
+    assert st.handler({"videoId": "v1", "jobName": "streamdojo-v1-r1"}, None)["jobName"] == "streamdojo-v1-r1"
+    assert st.handler({"videoId": "v1"}, None)["jobName"] == "streamdojo-v1"
+
+
+class AppAndKeys:
+    """Two fake tables for ClipSensei: OBJ# items with a status."""
+    def __init__(self, items):
+        self.items = {(i["PK"], i["SK"]): dict(i) for i in items}
+        self.deleted = []
+
+    def query(self, **kwargs):
+        return {"Items": [dict(i) for i in self.items.values()]}
+
+    def delete_item(self, Key):
+        self.deleted.append(Key["SK"])
+        self.items.pop((Key["PK"], Key["SK"]), None)
+
+
+def test_a_redraft_removes_old_draft_objectives_but_never_published_ones():
+    go = load("generate_objectives")
+    go.TABLE_NAME, go.KEYS_TABLE_NAME = "app", "keys"
+    app = AppAndKeys([{"PK": "VIDEO#v1", "SK": "META"}, {"PK": "VIDEO#v1", "SK": "OBJ#obj1", "status": "DRAFT"},
+                      {"PK": "VIDEO#v1", "SK": "OBJ#obj4", "status": "DRAFT"}, {"PK": "VIDEO#v1", "SK": "OBJ#old", "status": "PUBLISHED"}])
+    keys = AppAndKeys([{"PK": "VIDEO#v1", "SK": "OBJ#obj4", "status": "DRAFT"}])
+    go._clients = {"table:app": app, "table:keys": keys}
+    go.remove_old_drafts("v1")
+    assert sorted(app.deleted) == ["OBJ#obj1", "OBJ#obj4"] and keys.deleted == ["OBJ#obj4"]
+    assert ("VIDEO#v1", "META") in app.items                                        # never the lesson itself

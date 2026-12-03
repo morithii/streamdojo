@@ -1,7 +1,74 @@
 {
   "Comment": "StreamDojo ProcessVideo: start exactly once -> Rekognition safety check (runs in parallel) -> MediaConvert -> Transcribe -> Translate -> collect the safety check -> ClipSensei drafts learning objectives for educator review.",
-  "StartAt": "ParseUploadEvent",
+  "StartAt": "IsReprocess",
   "States": {
+    "IsReprocess": {
+      "Type": "Choice",
+      "Comment": "An S3 upload event starts at the beginning; an educator's re-process enters past the transcode",
+      "Choices": [
+        {
+          "Variable": "$.reprocess",
+          "IsPresent": true,
+          "Next": "ReprocessRoute"
+        }
+      ],
+      "Default": "ParseUploadEvent"
+    },
+    "ReprocessRoute": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.reprocess",
+          "StringEquals": "draft",
+          "Next": "MarkDrafting"
+        },
+        {
+          "Variable": "$.reprocess",
+          "StringEquals": "captions",
+          "Next": "ResetCaptions"
+        }
+      ],
+      "Default": "Done"
+    },
+    "ResetCaptions": {
+      "Type": "Task",
+      "Comment": "Re-transcribe: the next subtitle version starts empty; the video and its safety check are kept",
+      "Resource": "arn:aws:states:::dynamodb:updateItem",
+      "Parameters": {
+        "TableName": "${AppTableName}",
+        "Key": {
+          "PK": {
+            "S.$": "States.Format('VIDEO#{}', $.videoId)"
+          },
+          "SK": {
+            "S": "META"
+          }
+        },
+        "UpdateExpression": "SET captionStatus = :pending, stage = :stage, subtitleVersion = :v REMOVE subtitleLanguages",
+        "ExpressionAttributeValues": {
+          ":pending": {
+            "S": "PENDING"
+          },
+          ":stage": {
+            "S": "TRANSCRIBING"
+          },
+          ":v": {
+            "N.$": "States.Format('{}', $.subtitleVersion)"
+          }
+        }
+      },
+      "ResultPath": null,
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.captionError",
+          "Next": "MarkCaptionsFailed"
+        }
+      ],
+      "Next": "StartTranscription"
+    },
     "ParseUploadEvent": {
       "Type": "Pass",
       "Comment": "Pull bucket, key and videoId out of the S3 'Object Created' event (key looks like raw/<videoId>.mp4)",
@@ -417,11 +484,9 @@
       "Resource": "arn:aws:states:::lambda:invoke",
       "Parameters": {
         "FunctionName": "${StartTranscriptionFunctionArn}",
-        "Payload": {
-          "videoId.$": "$.videoId"
-        }
+        "Payload.$": "$"
       },
-      "ResultPath": null,
+      "ResultPath": "$.transcribe",
       "Retry": [
         {
           "ErrorEquals": [
@@ -444,7 +509,10 @@
           "Next": "MarkCaptionsFailed"
         }
       ],
-      "Next": "WaitForTranscription"
+      "Next": "WaitForTranscription",
+      "ResultSelector": {
+        "jobName.$": "$.Payload.jobName"
+      }
     },
     "WaitForTranscription": {
       "Type": "Wait",
@@ -456,7 +524,7 @@
       "Type": "Task",
       "Resource": "arn:aws:states:::aws-sdk:transcribe:getTranscriptionJob",
       "Parameters": {
-        "TranscriptionJobName.$": "States.Format('streamdojo-{}', $.videoId)"
+        "TranscriptionJobName.$": "$.transcribe.jobName"
       },
       "ResultSelector": {
         "status.$": "$.TranscriptionJob.TranscriptionJobStatus"
@@ -495,9 +563,7 @@
       "Resource": "arn:aws:states:::lambda:invoke",
       "Parameters": {
         "FunctionName": "${PrepareTranscriptFunctionArn}",
-        "Payload": {
-          "videoId.$": "$.videoId"
-        }
+        "Payload.$": "$"
       },
       "ResultPath": "$.transcript",
       "Retry": [
@@ -525,7 +591,8 @@
       "Next": "MarkTranslating",
       "ResultSelector": {
         "sourceLang.$": "$.Payload.sourceLang",
-        "languages.$": "$.Payload.targets"
+        "languages.$": "$.Payload.targets",
+        "version.$": "$.Payload.version"
       }
     },
     "TranslateAll": {
@@ -536,6 +603,7 @@
       "ItemSelector": {
         "videoId.$": "$.videoId",
         "sourceLang.$": "$.transcript.sourceLang",
+        "version.$": "$.transcript.version",
         "lang.$": "$$.Map.Item.Value"
       },
       "ItemProcessor": {
@@ -793,6 +861,11 @@
     "WasSafetyCheckStarted": {
       "Type": "Choice",
       "Choices": [
+        {
+          "Variable": "$.reprocess",
+          "IsPresent": true,
+          "Next": "MarkDrafting"
+        },
         {
           "Variable": "$.moderation.jobId",
           "IsPresent": true,

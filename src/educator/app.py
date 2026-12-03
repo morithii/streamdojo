@@ -27,6 +27,8 @@ ALLOWED_ORIGIN = os.environ.get("ALLOWED_ORIGIN", "*")
 TIMESTAMP = re.compile(r"^\d{1,3}:\d{2}$")
 MEDIA_BUCKET = os.environ.get("MEDIA_BUCKET", "")
 TRANSLATE_FUNCTION = os.environ.get("TRANSLATE_FUNCTION", "")
+PIPELINE_ARN = os.environ.get("PIPELINE_ARN", "")
+REPROCESS_MINUTES = 30                    # a second re-process can start after this, if the first got stuck
 MEDIA_PREFIX = "/media/"             # CloudFront serves the media bucket here (same paths the learner player uses)
 LANGUAGE_NAMES = {"en": "English", "fr": "Français", "es": "Español", "it": "Italiano", "el": "Ελληνικά"}
 MAX_OBJECTIVES = 5
@@ -639,6 +641,49 @@ def save_subtitles(video_id, lang, body, user_id):
                           "version": new_version, "edited": len(edits), "retranslating": retranslating})
 
 
+# ---------------------------------------------------------------------------
+# Re-process a lesson that isn't published yet: redraft ClipSensei's questions from the (edited)
+# transcript, or re-transcribe with today's vocabulary, corrections and never-translate names first.
+# Runs the same pipeline as an upload, entering past the transcode; the safety check result is kept.
+# ---------------------------------------------------------------------------
+def reprocess(video_id, body, user_id):
+    mode = body.get("mode")
+    if mode not in ("draft", "captions"):
+        return response(400, {"message": "mode must be 'draft' (redraft the questions) or 'captions' (re-transcribe, then redraft)"})
+    lesson_key = {"PK": f"VIDEO#{video_id}", "SK": "META"}
+    lesson = table(TABLE_NAME).get_item(Key=lesson_key).get("Item")
+    if not lesson:
+        return response(404, {"message": "Lesson not found"})
+    if lesson.get("objectivesStatus") == "PUBLISHED":
+        return response(409, {"message": "This lesson is published - learners' reviews depend on its questions. Edit them instead."})
+    if lesson.get("processingStatus") != "READY" or lesson.get("deletedAt"):
+        return response(409, {"message": "The video itself isn't ready, so it can't be re-processed. Upload it again."})
+    if mode == "draft" and (lesson.get("captionStatus") not in ("READY", "PARTIAL") or not lesson.get("transcriptPath")):
+        return response(409, {"message": "There's no transcript to redraft from yet - re-transcribe instead."})
+    started = datetime.now(timezone.utc)
+    cutoff = (started.timestamp() - REPROCESS_MINUTES * 60)
+    stamp = started.strftime("%Y%m%d%H%M%S")
+    try:
+        # One re-process at a time per lesson (a stuck one can be retried after REPROCESS_MINUTES)
+        table(TABLE_NAME).update_item(
+            Key=lesson_key,
+            UpdateExpression="SET reprocessStartedAt = :ts, reprocessMode = :m, reprocessBy = :u",
+            ConditionExpression="attribute_not_exists(reprocessStartedAt) OR reprocessStartedAt < :cutoff",
+            ExpressionAttributeValues={":ts": int(started.timestamp()), ":cutoff": int(cutoff), ":m": mode, ":u": user_id})
+    except ClientError as error:
+        if error.response["Error"]["Code"] != "ConditionalCheckFailedException":
+            raise
+        return response(409, {"message": "This lesson is already being re-processed - give it a few minutes."})
+    run = {"videoId": video_id, "reprocess": mode}
+    if mode == "captions":
+        run["jobName"] = f"streamdojo-{video_id}-r{stamp}"                       # Transcribe job names must be unique
+        run["subtitleVersion"] = int(lesson.get("subtitleVersion") or 0) + 1    # new files: no cache serves old lines
+    client("stepfunctions").start_execution(stateMachineArn=PIPELINE_ARN, name=f"reprocess-{video_id[:8]}-{stamp}",
+                                            input=json.dumps(run))
+    return response(202, {"message": ("Re-transcribing, then ClipSensei redrafts - about 5 minutes." if mode == "captions"
+                                      else "ClipSensei is redrafting - about a minute."), "mode": mode})
+
+
 def handler(event, context):
     user_id, groups = caller(event)
     if "educators" not in groups:
@@ -649,6 +694,8 @@ def handler(event, context):
     except json.JSONDecodeError:
         return response(400, {"message": "Body must be valid JSON"})
 
+    if route == "POST /lessons/{videoId}/reprocess":
+        return reprocess(params["videoId"], body, user_id)
     if route == "PUT /lessons/{videoId}/subtitles/{lang}":
         return save_subtitles(params["videoId"], params["lang"], body, user_id)
     if route == "GET /vocabulary":
