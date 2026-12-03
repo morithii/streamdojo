@@ -28,3 +28,11 @@ def test_every_page_script_parses_as_a_browser_module(module, tmp_path):
     copy.write_text(module.read_text())
     result = subprocess.run(["node", "--check", str(copy)], capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
+
+
+def test_no_browser_popups_only_streamdojo_dialogs():
+    # window.confirm/prompt/alert look out of place and can't be styled: use confirmDialog/promptDialog (dom.js)
+    import re
+    offenders = [f"{p.name}: {line.strip()}" for p in BROWSER_MODULES for line in p.read_text().splitlines()
+                 if re.search(r"(?<![\w.])(window\.)?(confirm|prompt|alert)\(", line) and not line.strip().startswith("//")]
+    assert offenders == []

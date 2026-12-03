@@ -9,7 +9,7 @@
 //
 // The educator sees the answer keys here; learners never can (separate table, separate IAM).
 // =============================================================================
-import { el, sensei } from "./dom.js";
+import { confirmDialog, el, sensei } from "./dom.js";
 import { api } from "./api.js";
 import { lessonPlayer } from "./player.js";
 import { deleteControl } from "./remove.js";
@@ -140,7 +140,8 @@ function objectiveForm(lesson, objective, onDone, seek) {
   }
 
   async function remove() {
-    if (!window.confirm("Remove this objective and its answer key?")) return;
+    if (!(await confirmDialog({ title: "Remove this objective?", message: "Its key ideas, model answer and questions go too.",
+                                confirmLabel: "Remove", danger: true }))) return;
     try {
       await api(`/lessons/${enc(lesson.videoId)}/objectives/${enc(objective.objectiveId)}`, { method: "DELETE" });
       onDone();
@@ -363,8 +364,15 @@ function subtitleEditor(lesson, videoId, player, reload) {
     rows.forEach((row, i) => { row.hidden = Boolean(word) && !cues[i].text.toLowerCase().includes(word); });
   };
   search.addEventListener("input", filter);
-  picker.addEventListener("change", () => {
-    if (changedCues(cues, edits).length && !confirm("Discard your unsaved subtitle changes?")) return;
+  let current = picker.value;
+  picker.addEventListener("change", async () => {
+    if (changedCues(cues, edits).length && !(await confirmDialog({
+      title: "Discard your subtitle changes?", message: "You have edits in this language that aren't saved yet.",
+      confirmLabel: "Discard changes", danger: true }))) {
+      picker.value = current;                      // stay on the language with the unsaved edits
+      return;
+    }
+    current = picker.value;
     load();
   });
 
@@ -410,9 +418,10 @@ function reprocessPanel(lesson, videoId) {
   const status = el("p", { className: "status", role: "status" });
   const spoken = el("select", { ariaLabel: "Language spoken in the film" },
     ...spokenLanguageOptions(lesson.spokenLanguage || "").map((o) => el("option", { value: o.value, selected: o.selected }, o.label)));
-  const run = (mode, question) => async (event) => {
-    if (!confirm(question)) return;
-    const buttons = event.target.closest("section").querySelectorAll("button");
+  const run = (mode, ask) => async (event) => {
+    const section = event.target.closest("section");
+    if (!(await confirmDialog(ask()))) return;
+    const buttons = section.querySelectorAll("button");
     buttons.forEach((b) => { b.disabled = true; });
     status.textContent = "Starting…";
     try {
@@ -432,10 +441,17 @@ function reprocessPanel(lesson, videoId) {
     lesson.languageWarning ? el("p", { className: "safety unchecked", role: "alert" }, "⚠ ", lesson.languageWarning) : null,
     el("label", { className: "field" }, el("span", {}, "Language spoken in the film (used when re-transcribing)"), spoken),
     el("div", { className: "row-input" },
-      el("button", { className: "btn ghost", onclick: run("draft", "Replace all objectives with a new ClipSensei draft from the current subtitles?") },
-        "↻ Redraft questions"),
-      el("button", { className: "btn ghost", onclick: run("captions", "Re-transcribe with the latest vocabulary, rebuild every subtitle language, then redraft? Subtitle edits on this lesson will be replaced.") },
-        "↻ Re-transcribe and redraft")),
+      el("button", { className: "btn ghost", onclick: run("draft", () => ({
+        title: "Redraft the questions?",
+        message: ["ClipSensei writes a new draft from the current subtitles - including your saved subtitle edits.",
+                  "It replaces every objective on this page, including ones you added or edited."],
+        confirmLabel: "Redraft" })) }, "↻ Redraft questions"),
+      el("button", { className: "btn ghost", onclick: run("captions", () => ({
+        title: "Re-transcribe this film?",
+        message: [`Transcribe listens to the film again (${spoken.value ? spoken.options[spoken.selectedIndex].text : "detecting the language"}), `
+                  + "every subtitle language is rebuilt, then ClipSensei redrafts.",
+                  "Your subtitle edits and every objective on this page will be replaced. To keep subtitle edits, use Redraft instead."],
+        confirmLabel: "Re-transcribe", danger: true })) }, "↻ Re-transcribe and redraft")),
     status,
   );
 }

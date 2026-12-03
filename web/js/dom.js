@@ -41,3 +41,49 @@ export function sensei(message, size = "small") {
     bubble,
   );
 }
+
+// ---------------------------------------------------------------------------
+// StreamDojo's own dialogs, instead of the browser's grey confirm()/prompt() boxes.
+// A native <dialog>: focus stays inside, Escape cancels, screen readers announce it.
+// ---------------------------------------------------------------------------
+function openDialog(content, onClose) {
+  const dialog = el("dialog", { className: "sd-dialog" }, content);
+  dialog.addEventListener("close", () => { onClose(dialog.returnValue); dialog.remove(); });
+  document.body.append(dialog);
+  dialog.showModal();
+  return dialog;
+}
+
+// await confirmDialog({ title, message, confirmLabel, danger }) -> true if confirmed
+export function confirmDialog({ title, message, confirmLabel = "Continue", cancelLabel = "Cancel", danger = false }) {
+  return new Promise((resolve) => {
+    const confirmButton = el("button", { value: "yes", className: `btn${danger ? " danger-solid" : ""}` }, confirmLabel);
+    const form = el("form", { method: "dialog" },
+      el("h2", {}, title),
+      ...[].concat(message || []).map((line) => el("p", {}, line)),
+      el("div", { className: "sd-dialog-actions" },
+        el("button", { value: "no", className: "btn ghost" }, cancelLabel), confirmButton));
+    openDialog(form, (value) => resolve(value === "yes"));
+    confirmButton.focus();
+  });
+}
+
+// await promptDialog({ title, message, placeholder, validate }) -> the text, or null if cancelled
+export function promptDialog({ title, message, placeholder = "", confirmLabel = "OK", validate = () => "" }) {
+  return new Promise((resolve) => {
+    const input = el("input", { placeholder, ariaLabel: title });
+    const error = el("p", { className: "status", role: "status" });
+    const form = el("form", { method: "dialog" },
+      el("h2", {}, title), message ? el("p", {}, message) : null, input, error,
+      el("div", { className: "sd-dialog-actions" },
+        el("button", { value: "no", className: "btn ghost", formNoValidate: true }, "Cancel"),
+        el("button", { value: "yes", className: "btn" }, confirmLabel)));
+    form.addEventListener("submit", (event) => {
+      if (event.submitter?.value !== "yes") return;
+      const problem = validate(input.value.trim());
+      if (problem) { event.preventDefault(); error.textContent = problem; input.focus(); }
+    });
+    openDialog(form, (value) => resolve(value === "yes" ? input.value.trim() : null));
+    input.focus();
+  });
+}

@@ -7,7 +7,7 @@
 // The video never passes through Lambda or API Gateway, and S3 itself enforces the 2 GB limit
 // and the file type written into the signed form. EventBridge then starts the pipeline.
 // =============================================================================
-import { el, sensei } from "./dom.js";
+import { el, promptDialog, sensei } from "./dom.js";
 import { api } from "./api.js";
 import { deleteControl } from "./remove.js";
 import { checkVideo, firstVideo, formatBytes, titleFromFilename, videoType } from "./upload-file.js";
@@ -284,11 +284,14 @@ function subtitlePicker() {
       const entry = { file, text, lang: guessLanguage(file.name) };
       const select = languageSelect(entry.lang);
       const spoken = el("input", { type: "radio", name: radioName, checked: files.length === 0 });
-      select.addEventListener("change", () => {
+      select.addEventListener("change", async () => {
         if (select.value === "other") {
-          const code = (prompt("Language code (ISO 639), e.g. am, qu, sgn") || "").trim();
-          if (isLanguageCode(code)) { select.append(el("option", { value: code, selected: true }, `${languageName(code)} (${code})`)); }
-          else select.value = entry.lang;
+          const code = await promptDialog({
+            title: "Which language?", message: "Type its ISO 639 code - e.g. am (Amharic), qu (Quechua), sgn (sign language).",
+            placeholder: "e.g. qu", confirmLabel: "Use this language",
+            validate: (value) => (isLanguageCode(value) ? "" : "That doesn't look like a language code - 2 or 3 letters, e.g. qu.") });
+          if (code) select.append(el("option", { value: code, selected: true }, `${languageName(code)} (${code})`));
+          else select.value = entry.lang || "";
         }
         entry.lang = select.value;
       });

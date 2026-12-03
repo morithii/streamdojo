@@ -595,3 +595,16 @@ a.btn { display: inline-block; text-decoration: none; margin-top: 1rem; }
 /* Re-process progress on the educator dashboard */
 .dash-progress { margin-top: 0.4rem; }
 .steps.compact { margin: 0.4rem 0 0; }
+
+/* StreamDojo dialogs (confirmDialog / promptDialog in dom.js) - replace the browser's grey pop-ups */
+.sd-dialog { width: min(30rem, calc(100vw - 2rem)); padding: 1.3rem 1.4rem 1.1rem; color: var(--text);
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55); }
+.sd-dialog::backdrop { background: rgba(5, 12, 20, 0.7); backdrop-filter: blur(2px); }
+.sd-dialog[open] { animation: belt-in 0.16s ease-out; }
+@media (prefers-reduced-motion: reduce) { .sd-dialog[open] { animation: none; } }
+.sd-dialog h2 { margin: 0 0 0.6rem; font-size: 1.2rem; }
+.sd-dialog p { margin: 0 0 0.6rem; color: var(--muted); line-height: 1.45; }
+.sd-dialog input { width: 100%; margin: 0.3rem 0; }
+.sd-dialog-actions { display: flex; justify-content: flex-end; gap: 0.6rem; margin-top: 1rem; }
+.btn.danger-solid { background: var(--miss); border-color: var(--miss); color: #1b0c0a; }
