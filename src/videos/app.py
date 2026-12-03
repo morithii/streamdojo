@@ -26,6 +26,7 @@ EVENT_BUS_NAME = os.environ.get("EVENT_BUS_NAME", "")
 REGION = os.environ.get("AWS_REGION", "eu-west-2")
 
 MAX_BYTES = 2 * 1024 ** 3                 # 2 GB per video
+MAX_ABOUT = 1500                          # "About this film": the creator's background for ClipSensei
 URL_EXPIRES_SECONDS = 15 * 60             # the upload form is valid for 15 minutes
 CONTENT_TYPES = {"video/mp4": "mp4", "video/quicktime": "mov"}
 
@@ -112,7 +113,10 @@ def validate(body):
         return None, "contentType must be video/mp4 or video/quicktime"
     if not isinstance(size, int) or not 0 < size <= MAX_BYTES:
         return None, "fileSizeBytes must be a whole number between 1 and 2 GB"
-    return {"title": title, "contentType": content_type, "fileSizeBytes": size}, None
+    about = str(body.get("about") or "").strip()
+    if len(about) > MAX_ABOUT:
+        return None, f"about must be at most {MAX_ABOUT} characters"
+    return {"title": title, "contentType": content_type, "fileSizeBytes": size, "about": about}, None
 
 
 def create_video(user_id, body):
@@ -142,6 +146,8 @@ def create_video(user_id, body):
         "GSI2PK": f"CREATOR#{user_id}",
         "GSI2SK": now,
     }
+    if values["about"]:                       # trusted background ClipSensei may use (it never invents beyond it)
+        lesson["about"] = values["about"]
     reservation = {"PK": f"TITLE#{title_key(values['title'])}", "SK": "TITLE", "videoId": video_id,
                    "title": values["title"], "reservedAt": now}
     try:

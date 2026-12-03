@@ -243,3 +243,14 @@ def test_deleting_a_video_frees_its_title():
     (released,) = videos._table.deleted
     assert released["Key"] == {"PK": "TITLE#oac explained", "SK": "TITLE"}
     assert released["ExpressionAttributeValues"] == {":v": "v1"}                 # only if this lesson holds it
+
+
+def test_about_this_film_is_saved_with_the_lesson_and_limited():
+    videos = setup()
+    about = "María is an Afro-Colombian partera in Buenaventura."
+    assert videos.handler(event("creators", body={**GOOD, "about": f"  {about}  "}), None)["statusCode"] == 201
+    assert written(videos, "VIDEO#")["about"] == about
+    assert videos.handler(event("creators", body={**GOOD, "title": "Another", "about": "x" * 1501}), None)["statusCode"] == 400
+    videos = setup()
+    videos.handler(event("creators", body=GOOD), None)
+    assert "about" not in written(videos, "VIDEO#")                               # optional: nothing stored when empty

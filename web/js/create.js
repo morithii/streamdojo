@@ -256,6 +256,8 @@ function dropZone({ onFile }) {
 export async function renderCreate(app, user) {
   const isEducator = user.groups.includes("educators");
   const title = el("input", { placeholder: "e.g. Why a capstone project gets you hired", maxLength: 120 });
+  const about = el("textarea", { rows: 4, maxLength: 1500,
+    placeholder: "Who is in it, where it's set, and why it matters - e.g. María is an Afro-Colombian partera (traditional midwife) in Buenaventura, on Colombia's Pacific coast. Colombia has declared las parteras a national heritage practice." });
   const status = el("p", { className: "status", role: "status" });
   const list = el("div", { className: "teach-list" }, el("p", { className: "meta" }, "Loading your uploads…"));
   let titleWasSuggested = false;
@@ -283,7 +285,7 @@ export async function renderCreate(app, user) {
         status.textContent = "Preparing upload…";
         const created = await api("/videos", {
           method: "POST",
-          body: { title: title.value.trim(), contentType: videoType(video), fileSizeBytes: video.size },
+          body: { title: title.value.trim(), contentType: videoType(video), fileSizeBytes: video.size, about: about.value.trim() },
         });
         await uploadToS3(created.upload, video, (fraction) => {
           zone.progress(fraction, fraction * video.size, video.size);
@@ -291,6 +293,7 @@ export async function renderCreate(app, user) {
         });
         status.textContent = "Uploaded. Transcoding, subtitles and ClipSensei's questions take about 5 minutes - this list updates by itself.";
         title.value = "";
+        about.value = "";
         titleWasSuggested = false;
         zone.reset();
         await renderUploads(list, isEducator);
@@ -315,6 +318,8 @@ export async function renderCreate(app, user) {
       el("section", { className: "upload" },
         zone.node,
         el("label", { className: "field" }, el("span", {}, "Lesson title"), title),
+        el("label", { className: "field" }, el("span", {}, "About this film (optional)"), about,
+          el("small", {}, "Background for the teacher notes. ClipSensei uses only what you write here and what is said in the video - it never guesses.")),
         el("div", { className: "practice-actions" }, button),
         status,
       ),

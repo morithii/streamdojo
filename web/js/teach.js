@@ -213,27 +213,51 @@ function draftWarningPanel(lesson) {
       "a lesson needs at least one before it can be published."));
 }
 
-// Notes for the teacher only - learners never receive these
-function teacherNotesPanel(lesson, seek) {
-  const notes = lesson.teacherNotes;
-  if (!notes) return null;
-  const moments = notes.sensitiveMoments || [];
+// Notes for the teacher only - learners never receive these. Drafted by ClipSensei, edited by the educator.
+function teacherNotesPanel(lesson, seek, videoId) {
+  const notes = lesson.teacherNotes || {};
+  const about = el("textarea", { rows: 3, maxLength: 1500, value: lesson.about || "", ariaLabel: "About this film",
+    placeholder: "Background ClipSensei may use - who, where, why it matters. Redraft to apply it." });
+  const age = el("input", { value: notes.suggestedAge || "", maxLength: 120, placeholder: "e.g. Ages 11+ (KS3 and above)" });
+  const context = el("textarea", { rows: 3, maxLength: 1500, value: notes.context || "", ariaLabel: "Context" });
+  const moments = el("ul", { className: "flags moments-edit" });
+  const status = el("span", { className: "status", role: "status" });
+
+  const momentRow = (m = {}) => {
+    const time = el("input", { value: m.timestamp || "", placeholder: "mm:ss", className: "short", ariaLabel: "Time" });
+    const topic = el("input", { value: m.topic || "", maxLength: 60, placeholder: "Topic, e.g. Alcohol", ariaLabel: "Topic" });
+    const note = el("input", { value: m.note || "", maxLength: 300, placeholder: "What is said or shown", ariaLabel: "Note" });
+    const row = el("li", {}, time, topic, note,
+      seek ? el("button", { type: "button", className: "btn ghost small", title: "Play from here", onclick: () => seek(time.value) }, "▶") : null,
+      el("button", { type: "button", className: "btn ghost small", title: "Remove this moment", onclick: () => row.remove() }, "✕"));
+    row.read = () => ({ timestamp: time.value.trim(), topic: topic.value.trim(), note: note.value.trim() });
+    return row;
+  };
+  moments.append(...(notes.sensitiveMoments || []).map(momentRow));
+
+  const save = async () => {
+    const list = [...moments.children].map((row) => row.read()).filter((m) => m.timestamp || m.topic || m.note);
+    status.textContent = "Saving…";
+    try {
+      await api(`/lessons/${enc(videoId)}`, { method: "PUT", body: {
+        about: about.value, teacherNotes: { suggestedAge: age.value, context: context.value, sensitiveMoments: list } } });
+      status.textContent = "Saved.";
+    } catch (error) {
+      status.textContent = error.message;
+    }
+  };
+
   return el("section", { className: "teacher-notes" },
     el("h2", {}, "Teacher notes"),
-    el("p", { className: "meta" }, "Drafted by ClipSensei from what is said in the video - it can't see the picture, so watch it too. Only educators see these."),
-    notes.suggestedAge ? el("p", {}, el("strong", {}, "Suggested age: "), notes.suggestedAge) : null,
-    notes.context ? el("p", {}, el("strong", {}, "Context: "), notes.context) : null,
-    moments.length
-      ? el("div", {},
-          el("h3", {}, `Sensitive moments (${moments.length})`),
-          el("ul", { className: "flags" }, ...moments.map((m) =>
-            el("li", {},
-              el("span", { className: "flag-label" }, m.topic),
-              el("span", { className: "meta" }, m.timestamp),
-              el("span", {}, m.note),
-              seek ? el("button", { type: "button", className: "btn ghost small", onclick: () => seek(m.timestamp) }, "▶ Play from here") : null,
-            ))))
-      : el("p", { className: "meta" }, "No sensitive moments mentioned in what is said."),
+    el("p", { className: "meta" }, "Drafted by ClipSensei from what is said in the video and the background below - it can't see the picture, ",
+      "so watch it too and edit anything. Only educators see these."),
+    el("label", { className: "field" }, el("span", {}, "About this film (from the creator)"), about),
+    el("label", { className: "field" }, el("span", {}, "Suggested age"), age),
+    el("label", { className: "field" }, el("span", {}, "Context"), context),
+    el("h3", {}, "Sensitive moments"),
+    moments,
+    el("button", { type: "button", className: "btn ghost small", onclick: () => moments.append(momentRow()) }, "+ Add a moment"),
+    el("div", { className: "row-input" }, el("button", { className: "btn ghost", onclick: save }, "Save teacher notes"), status),
   );
 }
 
@@ -519,7 +543,7 @@ export async function renderReview(app, videoId) {
       safetyPanel(lesson, seek),
       watch,
       subtitleEditor(lesson, videoId, player, reload),
-      teacherNotesPanel(lesson, seek),
+      teacherNotesPanel(lesson, seek, videoId),
       sensei(isDraft
         ? "I drafted these from the transcript. Check each key idea is a different idea - that's what makes the marking fair."
         : "These are live. Edits apply to the next attempt; learners' schedules are kept."),

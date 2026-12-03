@@ -130,6 +130,7 @@ def get_objectives(video_id):
                           # ClipSensei's extras: a warning if the transcript was unusable, notes for the
                           # teacher (educators only - never sent to learners) and unmarked reflection questions
                           "draftWarning": lesson.get("draftWarning"), "teacherNotes": lesson.get("teacherNotes"),
+                          "about": lesson.get("about") or "",                   # the creator's background for ClipSensei
                           "reflectionQuestions": lesson.get("reflectionQuestions") or [],
                           "hlsUrl": media("hlsPath"), "thumbnailUrl": media("thumbnailPath"),
                           "durationMs": lesson.get("durationMs"), "subtitles": subtitles,
@@ -224,9 +225,60 @@ def reserve_title(title, video_id):
         return False
 
 
+MAX_ABOUT = 1500
+MAX_NOTE_MOMENTS = 20
+
+
+def clean_teacher_notes(notes):
+    """(notes, error) - what an educator typed: age, context, and timestamped sensitive moments."""
+    if not isinstance(notes, dict):
+        return None, "teacherNotes must be an object"
+    age, context = str(notes.get("suggestedAge") or "").strip(), str(notes.get("context") or "").strip()
+    if len(age) > 120 or len(context) > 1500:
+        return None, "suggested age is at most 120 characters and context at most 1500"
+    moments = notes.get("sensitiveMoments") or []
+    if not isinstance(moments, list) or len(moments) > MAX_NOTE_MOMENTS:
+        return None, f"up to {MAX_NOTE_MOMENTS} sensitive moments"
+    cleaned = []
+    for moment in moments:
+        moment = moment if isinstance(moment, dict) else {}
+        stamp = str(moment.get("timestamp") or "").strip()
+        topic, note = str(moment.get("topic") or "").strip(), str(moment.get("note") or "").strip()
+        if not TIMESTAMP.match(stamp) or not 1 <= len(topic) <= 60 or not 1 <= len(note) <= 300:
+            return None, "each sensitive moment needs a mm:ss time, a short topic and a note (up to 300 characters)"
+        cleaned.append({"timestamp": stamp, "topic": topic, "note": note})
+    return {"suggestedAge": age, "context": context, "sensitiveMoments": cleaned}, None
+
+
+def save_lesson_extras(video_id, body, user_id):
+    """Teacher notes and "About this film": educator-only extras, saved without touching anything else."""
+    parts, values = [], {":u": user_id, ":at": now()}
+    if "teacherNotes" in body:
+        notes, error = clean_teacher_notes(body["teacherNotes"])
+        if error:
+            return response(400, {"message": error})
+        parts.append("teacherNotes = :notes")
+        values[":notes"] = notes
+    if "about" in body:
+        about = str(body["about"] or "").strip()
+        if len(about) > MAX_ABOUT:
+            return response(400, {"message": f"About this film is at most {MAX_ABOUT} characters"})
+        parts.append("about = :about")
+        values[":about"] = about
+    lesson_key = {"PK": f"VIDEO#{video_id}", "SK": "META"}
+    if "Item" not in table(TABLE_NAME).get_item(Key=lesson_key):
+        return response(404, {"message": "Lesson not found"})
+    table(TABLE_NAME).update_item(Key=lesson_key, UpdateExpression="SET " + ", ".join(parts + ["editedBy = :u", "editedAt = :at"]),
+                                  ExpressionAttributeValues=values)
+    return response(200, {"message": "Saved", **{k: v for k, v in (("teacherNotes", values.get(":notes")),
+                                                                    ("about", values.get(":about"))) if v is not None}})
+
+
 def rename_lesson(video_id, body, user_id):
     if "reflectionQuestions" in body and "title" not in body and "position" not in body:
         return save_reflection_questions(video_id, body["reflectionQuestions"], user_id)
+    if ("teacherNotes" in body or "about" in body) and "title" not in body and "position" not in body:
+        return save_lesson_extras(video_id, body, user_id)
     if "position" in body:                          # place in the course curriculum: 1 = first lesson
         position = body["position"]
         if not isinstance(position, int) or isinstance(position, bool) or not 1 <= position <= 999:

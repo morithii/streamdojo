@@ -575,3 +575,8 @@ a.btn { display: inline-block; text-decoration: none; margin-top: 1rem; }
 .reprocess { border: 1px dashed var(--line); border-radius: var(--radius); padding: 1rem 1.2rem; margin: 1rem 0; max-width: 860px; }
 .reprocess h2 { font-size: 1.1rem; }
 .reprocess .row-input { display: flex; flex-wrap: wrap; gap: 0.6rem; }
+
+/* Editable teacher notes: one row per sensitive moment */
+.moments-edit li { display: grid; grid-template-columns: 5.5rem 10rem 1fr auto auto; gap: 0.4rem; align-items: center; }
+.moments-edit input { width: 100%; }
+@media (max-width: 640px) { .moments-edit li { grid-template-columns: 5rem 1fr auto auto; } .moments-edit li input:nth-child(3) { grid-column: 1 / -1; } }

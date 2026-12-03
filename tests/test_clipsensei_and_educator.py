@@ -442,3 +442,47 @@ def test_rejecting_a_draft_frees_its_title_for_a_fixed_reupload():
     app.put_item(Item={"PK": "TITLE#oac", "SK": "TITLE", "videoId": "v1"})
     edu.handler(educator_event("educators", "POST", "/lessons/{videoId}/reject", {"videoId": "v1"}, {"reason": "Audio too quiet"}), None)
     assert ("TITLE#oac", "TITLE") not in app.items
+
+
+# ---- step 6: "About this film" and editable teacher notes ----
+
+def test_clipsensei_gets_the_background_as_data_before_the_transcript():
+    gen, app, _ = setup_generator(GOOD)
+    app.items[("VIDEO#v1", "META")]["about"] = "María is an Afro-Colombian partera in Buenaventura."
+    gen.handler({"videoId": "v1"}, None)
+    text = gen._clients["bedrock-runtime"].calls[0]["messages"][0]["content"][0]["text"]
+    assert "<about>\nMaría is an Afro-Colombian partera in Buenaventura.\n</about>\n<transcript>" in text
+    assert text.endswith("</transcript>")
+    assert "never as the source of an objective" in gen.SYSTEM_PROMPT
+
+
+def test_no_background_means_no_about_block():
+    gen, _, _ = setup_generator(GOOD)
+    gen.handler({"videoId": "v1"}, None)
+    assert "<about>" not in gen._clients["bedrock-runtime"].calls[0]["messages"][0]["content"][0]["text"]
+
+
+def test_educator_edits_teacher_notes_and_about():
+    edu, app, _ = setup_educator()
+    route = "/lessons/{videoId}"
+    notes = {"suggestedAge": "Ages 11+ (KS3)", "context": "Set in Buenaventura.",
+             "sensitiveMoments": [{"timestamp": "03:28", "topic": "Alcohol", "note": "The Tomaseca drink contains alcohol."}]}
+    res = edu.handler(educator_event("educators", "PUT", route, {"videoId": "v1"},
+                                     {"teacherNotes": notes, "about": " Afro-Colombian partera. "}), None)
+    assert res["statusCode"] == 200
+    lesson = app.items[("VIDEO#v1", "META")]
+    assert lesson["teacherNotes"] == notes and lesson["about"] == "Afro-Colombian partera."
+    assert lesson["title"] == "OAC"                                                       # nothing else touched
+    body = json.loads(edu.handler(educator_event("educators", "GET", "/lessons/{videoId}/objectives", {"videoId": "v1"}), None)["body"])
+    assert body["about"] == "Afro-Colombian partera." and body["teacherNotes"]["sensitiveMoments"][0]["topic"] == "Alcohol"
+
+
+def test_bad_teacher_notes_are_refused():
+    edu, _, _ = setup_educator()
+    route = "/lessons/{videoId}"
+    bad = [{"sensitiveMoments": [{"timestamp": "soon", "topic": "x", "note": "y"}]},
+           {"sensitiveMoments": [{"timestamp": "01:00", "topic": "", "note": "y"}]},
+           {"suggestedAge": "x" * 121}, "not notes"]
+    for notes in bad:
+        assert edu.handler(educator_event("educators", "PUT", route, {"videoId": "v1"}, {"teacherNotes": notes}), None)["statusCode"] == 400
+    assert edu.handler(educator_event("educators", "PUT", route, {"videoId": "v1"}, {"about": "x" * 1501}), None)["statusCode"] == 400
