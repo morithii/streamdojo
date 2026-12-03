@@ -461,9 +461,32 @@ function subtitleEditor(lesson, videoId, player, reload) {
   );
 }
 
+// A published lesson: move it back to draft (only while no learner has practised it) to redraft it
+function unpublishPanel(lesson, videoId) {
+  const status = el("p", { className: "status", role: "status" });
+  return el("section", { className: "reprocess" },
+    el("h2", {}, "Redraft this lesson"),
+    el("p", { className: "meta" }, "It's live, so its questions can't be redrafted while learners might be using them. ",
+      "If nobody has practised it yet, move it back to draft: it leaves the catalogue, the redraft tools come back, ",
+      "and you publish again when you're happy."),
+    el("button", { className: "btn ghost", onclick: async () => {
+      if (!(await confirmDialog({ title: "Move back to draft?",
+        message: ["Learners won't see this lesson until you publish it again.",
+                  "This only works if no learner has practised it yet."], confirmLabel: "Move to draft" }))) return;
+      status.textContent = "Moving back to draft…";
+      try {
+        await api(`/lessons/${enc(videoId)}/unpublish`, { method: "POST", body: {} });
+        renderReview(document.getElementById("app"), videoId);
+      } catch (error) {
+        status.textContent = error.message;
+      }
+    } }, "↩ Move back to draft"),
+    status);
+}
+
 // Re-process a draft: redraft the questions from the (edited) transcript, or re-transcribe first
 function reprocessPanel(lesson, videoId) {
-  if (lesson.objectivesStatus === "PUBLISHED") return null;   // learners' reviews depend on a published lesson's questions
+  if (lesson.objectivesStatus === "PUBLISHED") return unpublishPanel(lesson, videoId);   // live: move to draft first
   const status = el("p", { className: "status", role: "status" });
   const spoken = el("select", { ariaLabel: "Language spoken in the film" },
     ...spokenLanguageOptions(lesson.spokenLanguage || "").map((o) => el("option", { value: o.value, selected: o.selected }, o.label)));
@@ -582,7 +605,8 @@ export async function renderReview(app, videoId) {
     onclick: () => { addButton.remove(); list.append(objectiveForm(lesson, {}, reload, seek)); },
   }, lesson.objectives.length >= MAX_OBJECTIVES ? `Maximum ${MAX_OBJECTIVES} objectives` : "+ Add an objective ClipSensei missed");
 
-  const topic = el("input", { placeholder: "Topic row on the home page, e.g. Cloud Career Skills" });
+  const topic = el("input", { placeholder: "Topic row on the home page, e.g. Cloud Career Skills",
+                             value: lesson.previousTopic || "" });   // moved back to draft: suggest the course it was in
   const publishStatus = el("p", { className: "status", role: "status" });
   // Reject: the creator is told why (the reason is required) and uploads a fixed video
   const reason = el("textarea", { rows: 3, maxLength: 500, placeholder: "e.g. The audio is too quiet after 02:10 - please re-record that part." });

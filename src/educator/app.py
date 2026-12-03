@@ -137,6 +137,7 @@ def get_objectives(video_id):
     media = lambda key: MEDIA_PREFIX + lesson[key] if lesson.get(key) else None    # noqa: E731
     return response(200, {"videoId": video_id, "title": lesson.get("title"), "suggestedTitle": lesson.get("suggestedTitle"),
                           "position": lesson.get("position"), "topicName": lesson.get("topicName"),
+                          "previousTopic": lesson.get("previousTopic") or "",
                           "objectivesStatus": lesson.get("objectivesStatus"), "objectives": objectives,
                           "sourceLanguage": lesson.get("sourceLanguage") or "en",          # the language actually spoken
                           "spokenLanguage": lesson.get("spokenLanguage") or "",            # "" = detected automatically
@@ -440,6 +441,43 @@ def publish(video_id, body, user_id):
     announce("LessonPublished", {"videoId": video_id, "title": lesson.get("title"), "topicName": topic,
                                  "creatorSub": lesson.get("creatorSub"), "educatorSub": user_id})
     return response(200, {"message": "Published", "videoId": video_id, "topicId": topic_id})
+
+
+def unpublish(video_id, user_id):
+    """Move a published lesson back to draft, so it can be redrafted - ONLY while no learner has practised it
+    (their review schedules point at these exact objectives). It leaves the catalogue at once."""
+    lesson_key = {"PK": f"VIDEO#{video_id}", "SK": "META"}
+    lesson = table(TABLE_NAME).get_item(Key=lesson_key).get("Item")
+    if not lesson:
+        return response(404, {"message": "Lesson not found"})
+    if lesson.get("objectivesStatus") != "PUBLISHED":
+        return response(409, {"message": "Only a published lesson can be moved back to draft"})
+    practised = table(TABLE_NAME).query(KeyConditionExpression=Key("PK").eq(f"VIDEO#{video_id}") & Key("SK").begins_with("LEARNER#"),
+                                        Limit=1)["Items"]
+    if [i for i in practised if i["SK"].startswith("LEARNER#")]:
+        return response(409, {"code": "LEARNERS_STARTED",
+                              "message": "Learners have already practised this lesson, so its questions can't be redrafted. Edit them instead."})
+    try:
+        # The lesson first: this single conditional write takes it out of the catalogue (CATALOGUE -> DRAFTS)
+        table(TABLE_NAME).update_item(
+            Key=lesson_key,
+            UpdateExpression=("SET objectivesStatus = :draft, GSI1PK = :drafts, GSI1SK = :sk, previousTopic = :topic, "
+                              "unpublishedBy = :u, unpublishedAt = :at REMOVE topicId, topicName, publishedAt, publishedBy"),
+            ConditionExpression="objectivesStatus = :pub",
+            ExpressionAttributeValues={":draft": "DRAFT_READY", ":drafts": "DRAFTS", ":pub": "PUBLISHED",
+                                       ":sk": f"{lesson.get('createdAt', '')}#{video_id}", ":topic": lesson.get("topicName") or "",
+                                       ":u": user_id, ":at": now()})
+    except ClientError as error:
+        if error.response["Error"]["Code"] != "ConditionalCheckFailedException":
+            raise
+        return response(409, {"message": "Someone changed this lesson at the same moment - reload and try again."})
+    for obj in lesson_objectives(video_id):          # ...then its objectives and answer keys go back to draft
+        for name in (TABLE_NAME, KEYS_TABLE_NAME):
+            table(name).update_item(Key={"PK": obj["PK"], "SK": obj["SK"]}, UpdateExpression="SET #s = :d REMOVE topicId",
+                                    ExpressionAttributeNames={"#s": "status"}, ExpressionAttributeValues={":d": "DRAFT"})
+    if lesson.get("topicId"):                       # ...and it leaves its course's lesson list
+        table(TABLE_NAME).delete_item(Key={"PK": f"TOPIC#{lesson['topicId']}", "SK": f"LESSON#{video_id}"})
+    return response(200, {"message": "Back in draft - you can redraft it, then publish again.", "videoId": video_id})
 
 
 def reject(video_id, body, user_id):
@@ -786,6 +824,8 @@ def handler(event, context):
     except json.JSONDecodeError:
         return response(400, {"message": "Body must be valid JSON"})
 
+    if route == "POST /lessons/{videoId}/unpublish":
+        return unpublish(params["videoId"], user_id)
     if route == "POST /lessons/{videoId}/reprocess":
         return reprocess(params["videoId"], body, user_id)
     if route == "PUT /lessons/{videoId}/subtitles/{lang}":

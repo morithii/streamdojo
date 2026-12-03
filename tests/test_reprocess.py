@@ -187,3 +187,77 @@ def test_the_dashboard_lists_drafts_with_their_progress():
                                 None)["body"])
     assert body["lessons"][0]["progress"]["reprocessMode"] == "draft"
     assert body["lessons"][0]["progress"]["stage"] == "DRAFTING"
+
+
+# ---- a published lesson can go back to draft, but only before anyone has practised it ----
+
+class Lessons:
+    """Fake app table for unpublishing: items by key, a Query by PK + SK prefix, updates and deletes."""
+    def __init__(self, items):
+        self.items = {(i["PK"], i["SK"]): dict(i) for i in items}
+        self.deleted = []
+
+    def get_item(self, Key):
+        item = self.items.get((Key["PK"], Key["SK"]))
+        return {"Item": dict(item)} if item else {}
+
+    def query(self, KeyConditionExpression, **kwargs):
+        values = KeyConditionExpression.get_expression()["values"]
+        pk, prefix = values[0].get_expression()["values"][1], values[1].get_expression()["values"][1]
+        return {"Items": [dict(i) for k, i in self.items.items() if k[0] == pk and k[1].startswith(prefix)]}
+
+    def update_item(self, Key, UpdateExpression, ExpressionAttributeValues, **kwargs):
+        item = self.items[(Key["PK"], Key["SK"])]
+        if kwargs.get("ConditionExpression") == "objectivesStatus = :pub" and item.get("objectivesStatus") != "PUBLISHED":
+            raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "UpdateItem")
+        if ":draft" in ExpressionAttributeValues:
+            item.update(objectivesStatus="DRAFT_READY", GSI1PK="DRAFTS", previousTopic=ExpressionAttributeValues[":topic"])
+            for gone in ("topicId", "topicName", "publishedAt"):
+                item.pop(gone, None)
+        if ":d" in ExpressionAttributeValues:
+            item["status"] = "DRAFT"
+            item.pop("topicId", None)
+
+    def delete_item(self, Key):
+        self.deleted.append((Key["PK"], Key["SK"]))
+
+
+def published(*extra):
+    return [{"PK": "VIDEO#v1", "SK": "META", "objectivesStatus": "PUBLISHED", "GSI1PK": "CATALOGUE", "topicId": "paula",
+             "topicName": "Paula in Spain", "createdAt": "2026-12-03T13:00:00Z"},
+            {"PK": "VIDEO#v1", "SK": "OBJ#obj1", "status": "PUBLISHED", "topicId": "paula"}, *extra]
+
+
+def unpublish(m):
+    return m.handler({"httpMethod": "POST", "resource": "/lessons/{videoId}/unpublish", "pathParameters": {"videoId": "v1"},
+                      "body": "{}", "requestContext": {"authorizer": {"claims": {"sub": "edu-1", "cognito:groups": "educators"}}}}, None)
+
+
+def unpublisher(items):
+    m = load("educator")
+    m.TABLE_NAME, m.KEYS_TABLE_NAME = "app", "keys"
+    app, keys = Lessons(items), Lessons([{"PK": "VIDEO#v1", "SK": "OBJ#obj1", "status": "PUBLISHED", "topicId": "paula"}])
+    m._tables = {"app": app, "keys": keys}
+    return m, app, keys
+
+
+def test_a_lesson_nobody_has_practised_goes_back_to_draft_and_leaves_the_catalogue():
+    m, app, keys = unpublisher(published())
+    assert unpublish(m)["statusCode"] == 200
+    lesson = app.items[("VIDEO#v1", "META")]
+    assert lesson["objectivesStatus"] == "DRAFT_READY" and lesson["GSI1PK"] == "DRAFTS" and "topicId" not in lesson
+    assert lesson["previousTopic"] == "Paula in Spain"                          # pre-filled when republishing
+    assert app.items[("VIDEO#v1", "OBJ#obj1")]["status"] == "DRAFT" and keys.items[("VIDEO#v1", "OBJ#obj1")]["status"] == "DRAFT"
+    assert ("TOPIC#paula", "LESSON#v1") in app.deleted
+
+
+def test_a_lesson_learners_have_practised_stays_published():
+    m, app, _ = unpublisher(published({"PK": "VIDEO#v1", "SK": "LEARNER#u1#OBJ#obj1", "nextReviewAt": "2026-12-10"}))
+    res = unpublish(m)
+    assert res["statusCode"] == 409 and json.loads(res["body"])["code"] == "LEARNERS_STARTED"
+    assert app.items[("VIDEO#v1", "META")]["objectivesStatus"] == "PUBLISHED"
+
+
+def test_only_a_published_lesson_can_be_moved_back():
+    m, _, _ = unpublisher([{"PK": "VIDEO#v1", "SK": "META", "objectivesStatus": "DRAFT_READY"}])
+    assert unpublish(m)["statusCode"] == 409
