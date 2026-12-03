@@ -486,3 +486,37 @@ def test_bad_teacher_notes_are_refused():
     for notes in bad:
         assert edu.handler(educator_event("educators", "PUT", route, {"videoId": "v1"}, {"teacherNotes": notes}), None)["statusCode"] == 400
     assert edu.handler(educator_event("educators", "PUT", route, {"videoId": "v1"}, {"about": "x" * 1501}), None)["statusCode"] == 400
+
+
+# ---- 7a: dedicated safety scan ----
+
+def test_the_safety_scan_is_a_second_focused_call_and_its_moments_lead():
+    draft = {**GOOD, "transcriptUsable": True,
+             "teacherNotes": {"suggestedAge": "11+", "context": "c",
+                              "sensitiveMoments": [{"timestamp": "04:52", "topic": "Violence", "note": "From the draft."}]}}
+    scan = {"sensitiveMoments": [{"timestamp": "03:28", "topic": "Alcohol", "note": "Tomaseca contains alcohol."},
+                                 {"timestamp": "06:03", "topic": "Spiritual beliefs", "note": "Spirits call laughing babies."},
+                                 {"timestamp": "04:52", "topic": "violence", "note": "Duplicate of the draft's moment."}]}
+    gen, app, _ = setup_generator(draft, scan)
+    result = gen.handler({"videoId": "v1"}, None)
+    calls = gen._clients["bedrock-runtime"].calls
+    assert len(calls) == 2 and calls[1]["toolConfig"]["toolChoice"] == {"tool": {"name": "save_sensitive_moments"}}
+    assert calls[1]["inferenceConfig"]["temperature"] == 0
+    moments = app.items[("VIDEO#v1", "META")]["teacherNotes"]["sensitiveMoments"]
+    assert [(m["timestamp"], m["topic"]) for m in moments] == [("03:28", "Alcohol"), ("04:52", "violence"), ("06:03", "Spiritual beliefs")]
+    assert result["inputTokens"] == 2000                                     # both calls are counted
+
+
+def test_a_failed_safety_scan_keeps_the_drafts_own_moments():
+    draft = {**GOOD, "transcriptUsable": True,
+             "teacherNotes": {"suggestedAge": "11+", "context": "c",
+                              "sensitiveMoments": [{"timestamp": "04:52", "topic": "Violence", "note": "From the draft."}]}}
+    gen, app, _ = setup_generator(draft)                 # no second answer: the scan call raises
+    gen.handler({"videoId": "v1"}, None)
+    assert app.items[("VIDEO#v1", "META")]["teacherNotes"]["sensitiveMoments"][0]["topic"] == "Violence"
+
+
+def test_an_unusable_transcript_is_not_scanned():
+    gen, _, _ = setup_generator(UNUSABLE)
+    gen.handler({"videoId": "v1"}, None)
+    assert len(gen._clients["bedrock-runtime"].calls) == 1

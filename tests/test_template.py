@@ -279,3 +279,11 @@ def test_vocabulary_permissions_are_limited_to_streamdojo_vocabularies():
     workflow = statements("ProcessVideoStateMachine")
     actions = [a for s in workflow for a in ([s["Action"]] if isinstance(s["Action"], str) else s["Action"])]
     assert "transcribe:StartTranscriptionJob" not in actions and "transcribe:GetTranscriptionJob" in actions
+
+
+def test_educator_reaches_the_pipeline_by_name_not_ref():
+    # A !Ref to the state machine closes a circular dependency
+    # (pipeline -> roles -> buckets -> CloudFront -> API -> educator function -> pipeline)
+    educator = load_template()["Resources"]["EducatorFunction"]["Properties"]
+    assert educator["Environment"]["Variables"]["PIPELINE_ARN"] != {"Ref": "ProcessVideoStateMachine"}
+    assert "stateMachine:streamdojo-${Environment}-process-video" in educator["Environment"]["Variables"]["PIPELINE_ARN"]["Fn::Sub"]

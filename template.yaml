@@ -796,7 +796,7 @@ Resources:
       FunctionName: !Sub streamdojo-${Environment}-generate-objectives
       CodeUri: src/generate_objectives/
       Handler: app.handler
-      Timeout: 120                          # an LLM call on a long transcript can take a while
+      Timeout: 300                          # two LLM calls (draft + safety scan, plus a retry) on a long transcript
       MemorySize: 512
       Environment:
         Variables:
@@ -855,14 +855,16 @@ Resources:
           ALLOWED_ORIGIN: !Ref FrontendUrl
           MEDIA_BUCKET: !Ref ProcessedBucket
           TRANSLATE_FUNCTION: !Ref TranslateSubtitlesFunction
-          PIPELINE_ARN: !Ref ProcessVideoStateMachine
+          # Built from the pipeline's fixed name, NOT !Ref ProcessVideoStateMachine: a Ref would close a circular
+          # dependency (pipeline -> roles -> buckets -> CloudFront -> API -> this function -> pipeline)
+          PIPELINE_ARN: !Sub arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:streamdojo-${Environment}-process-video
       Policies:
         - Version: "2012-10-17"
           Statement:
             - Sid: ReprocessLessons         # re-run the video pipeline for one lesson (redraft / re-transcribe)
               Effect: Allow
               Action: states:StartExecution
-              Resource: !Ref ProcessVideoStateMachine
+              Resource: !Sub arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:streamdojo-${Environment}-process-video
             - Sid: EditSubtitlesAndTranscript    # read and write subtitle versions + ClipSensei's transcript only
               Effect: Allow
               Action:
