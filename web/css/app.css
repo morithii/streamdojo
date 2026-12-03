@@ -587,3 +587,11 @@ a.btn { display: inline-block; text-decoration: none; margin-top: 1rem; }
 .sub-files { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.35rem; }
 .sub-files li { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
 .sub-name { font-weight: 600; word-break: break-all; }
+
+/* Re-process tracker at the top of the review page (reuses the creator's step styles) */
+.reprocess-progress { background: var(--panel); border-radius: var(--radius); padding: 0.8rem 1.2rem; margin: 1rem 0; max-width: 860px;
+  border-left: 4px solid var(--accent); }
+
+/* Re-process progress on the educator dashboard */
+.dash-progress { margin-top: 0.4rem; }
+.steps.compact { margin: 0.4rem 0 0; }

@@ -98,8 +98,21 @@ def list_drafts():
     result = table(TABLE_NAME).query(IndexName="GSI1", KeyConditionExpression=Key("GSI1PK").eq("DRAFTS"),
                                      ScanIndexForward=True, Limit=50)          # oldest first: a fair queue
     fields = ["videoId", "title", "createdAt", "captionStatus", "objectivesStatus", "objectiveCount", "moderationStatus",
-              "draftWarning"]
-    return response(200, {"lessons": [{f: i.get(f) for f in fields} for i in result.get("Items", [])]})
+              "draftWarning", "languageWarning"]
+    lessons = []
+    for item in result.get("Items", []):
+        lesson = {f: item.get(f) for f in fields}
+        lesson["progress"] = progress_of(item)          # so the dashboard can show a re-process as it runs
+        lessons.append(lesson)
+    return response(200, {"lessons": lessons})
+
+
+def progress_of(lesson):
+    """What a redraft / re-transcribe is doing right now (the same shape on the dashboard and the review page)."""
+    return {"reprocessStartedAt": int(lesson["reprocessStartedAt"]) if lesson.get("reprocessStartedAt") else None,
+            "reprocessMode": lesson.get("reprocessMode"), "stage": lesson.get("stage"),
+            "captionStatus": lesson.get("captionStatus"), "objectivesStatus": lesson.get("objectivesStatus"),
+            "languages": sorted(lesson.get("subtitleLanguages") or [])}
 
 
 def get_objectives(video_id):
@@ -128,6 +141,8 @@ def get_objectives(video_id):
                           "sourceLanguage": lesson.get("sourceLanguage") or "en",          # the language actually spoken
                           "spokenLanguage": lesson.get("spokenLanguage") or "",            # "" = detected automatically
                           "languageWarning": lesson.get("languageWarning"),
+                          # live progress of a redraft / re-transcribe, for the tracker on the review page
+                          "progress": progress_of(lesson),
                           "subtitleVersion": int(lesson.get("subtitleVersion") or 0),     # sent back when saving edits
                           # ClipSensei's extras: a warning if the transcript was unusable, notes for the
                           # teacher (educators only - never sent to learners) and unmarked reflection questions

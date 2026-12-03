@@ -155,3 +155,35 @@ def test_retranscribe_can_set_or_clear_the_spoken_language():
                "requestContext": {"authorizer": {"claims": {"sub": "edu-1", "cognito:groups": "educators"}}}}, None)
     assert ", spokenLanguage = :spoken" in calls[0]["UpdateExpression"]
     assert calls[0]["ExpressionAttributeValues"][":spoken"] == "gl"
+
+
+def test_the_review_page_gets_live_progress():
+    m = setup(lesson(reprocessStartedAt=1700000000, reprocessMode="captions", stage="TRANSLATING",
+                     subtitleLanguages={"gl", "en"}, objectivesStatus="DRAFT_READY"))
+    m.KEYS_TABLE_NAME = "keys"
+
+    class Empty:
+        def query(self, **kwargs):
+            return {"Items": []}
+
+    m._tables["app"].query = Empty().query
+    m._tables["keys"] = Empty()
+    body = json.loads(m.handler({"httpMethod": "GET", "resource": "/lessons/{videoId}/objectives", "pathParameters": {"videoId": "v1"},
+                                 "body": None, "requestContext": {"authorizer": {"claims": {"sub": "e", "cognito:groups": "educators"}}}},
+                                None)["body"])
+    assert body["progress"] == {"reprocessStartedAt": 1700000000, "reprocessMode": "captions", "stage": "TRANSLATING",
+                                "captionStatus": "READY", "objectivesStatus": "DRAFT_READY", "languages": ["en", "gl"]}
+
+
+def test_the_dashboard_lists_drafts_with_their_progress():
+    m = setup(lesson(reprocessStartedAt=1700000000, reprocessMode="draft", stage="DRAFTING", GSI1PK="DRAFTS"))
+
+    def query(**kwargs):
+        return {"Items": [dict(m._tables["app"].items[("VIDEO#v1", "META")], videoId="v1")]}
+
+    m._tables["app"].query = query
+    body = json.loads(m.handler({"httpMethod": "GET", "resource": "/lessons", "pathParameters": None, "body": None,
+                                 "requestContext": {"authorizer": {"claims": {"sub": "e", "cognito:groups": "educators"}}}},
+                                None)["body"])
+    assert body["lessons"][0]["progress"]["reprocessMode"] == "draft"
+    assert body["lessons"][0]["progress"]["stage"] == "DRAFTING"

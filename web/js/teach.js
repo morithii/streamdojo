@@ -15,6 +15,7 @@ import { lessonPlayer } from "./player.js";
 import { deleteControl } from "./remove.js";
 import { changedCues, cueAt, mmss, parseCues } from "./vtt.js";
 import { spokenLanguageOptions } from "./languages.js";
+import { reprocessSteps } from "./progress.js";
 
 const MAX_OBJECTIVES = 5;
 const enc = encodeURIComponent;
@@ -23,7 +24,10 @@ const percent = (rate) => (rate === null || rate === undefined ? "–" : `${Math
 // ---------------------------------------------------------------------------
 // Dashboard
 // ---------------------------------------------------------------------------
+let dashboardTimer = null;
+
 export async function renderTeach(app) {
+  clearTimeout(dashboardTimer);
   const [{ lessons: drafts }, { rows }] = await Promise.all([api("/lessons"), api("/catalogue")]);
   const published = rows.flatMap((row) => row.lessons.map((lesson) => ({ ...lesson, topicName: row.topicName })));
 
@@ -49,6 +53,15 @@ export async function renderTeach(app) {
                 el("h3", {}, d.title || "Untitled lesson", " ", safetyTag(d.moderationStatus),
                   d.draftWarning ? el("span", { className: "tag warn" }, "transcript unclear") : null),
                 el("p", { className: "meta" }, `${d.objectiveCount || 0} objective(s) drafted by ClipSensei · subtitles: ${(d.captionStatus || "").toLowerCase() || "–"}`),
+                (() => {                                  // a redraft / re-transcribe in progress
+                  const view = reprocessSteps(d.progress);
+                  if (!view.steps.length) return null;
+                  return el("div", { className: "dash-progress" },
+                    el("span", { className: `tag ${view.failed ? "bad" : view.stalled ? "warn" : "busy"}` },
+                      view.failed ? "re-processing stopped" : view.stalled ? "may have stalled"
+                        : d.progress.reprocessMode === "captions" ? "re-transcribing…" : "redrafting…"),
+                    stepList(view));
+                })(),
               ),
               el("a", { className: "btn", href: `#/teach/review/${enc(d.videoId)}` }, "Review & publish"),
             )))
@@ -70,6 +83,9 @@ export async function renderTeach(app) {
         : el("p", { className: "meta" }, "Nothing published yet."),
     ),
   );
+  if (drafts.some((d) => reprocessSteps(d.progress).running)) {
+    dashboardTimer = setTimeout(() => { if (location.hash === "#/teach") renderTeach(app).catch(() => {}); }, 5000);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -402,7 +418,8 @@ function reprocessPanel(lesson, videoId) {
     try {
       const result = await api(`/lessons/${enc(videoId)}/reprocess`, { method: "POST",
         body: mode === "captions" ? { mode, spokenLanguage: spoken.value } : { mode } });
-      status.textContent = `${result.message} Progress shows on the Creator page; reload this page when it's done.`;
+      status.textContent = `${result.message} Progress appears at the top of this page.`;
+      setTimeout(() => renderReview(document.getElementById("app") || document.querySelector("main"), videoId), 1200);
     } catch (error) {
       status.textContent = error.message;
       buttons.forEach((b) => { b.disabled = false; });
@@ -421,6 +438,54 @@ function reprocessPanel(lesson, videoId) {
         "↻ Re-transcribe and redraft")),
     status,
   );
+}
+
+// One step list (the same look as the Creator page's tracker)
+function stepList(view) {
+  const icon = { done: "✓", failed: "!", active: "", todo: "" };
+  return el("ol", { className: "steps compact" }, ...view.steps.map((step, i) =>
+    el("li", { className: `step ${step.state}` },
+      el("span", { className: "dot", ariaHidden: "true" }, icon[step.state] || String(i + 1)),
+      el("strong", {}, step.label), el("small", {}, step.detail || ""))));
+}
+
+// Live tracker while a redraft / re-transcribe runs: polls every 5 s, reloads the page when it's finished
+let progressTimer = null;
+
+function progressTracker(lesson, app, videoId) {
+  clearInterval(progressTimer);
+  const view = reprocessSteps(lesson.progress);
+  if (!view.steps.length) return null;
+  const list = el("div");
+  const heading = el("p", { className: "pipeline-now", role: "status" });
+  const draw = (v) => {
+    heading.textContent = v.failed ? "Re-processing stopped - see below, then try again."
+      : v.stalled ? "This is taking much longer than usual - it may have stalled. You can start it again."
+      : lesson.progress.reprocessMode === "captions" ? "Re-transcribing, translating, then ClipSensei redrafts…"
+      : "ClipSensei is redrafting…";
+    list.replaceChildren(stepList(v));
+  };
+  draw(view);
+  if (view.running) {
+    progressTimer = setInterval(async () => {
+      if (!location.hash.includes(videoId)) return clearInterval(progressTimer);   // the educator moved on
+      try {
+        const fresh = await api(`/lessons/${enc(videoId)}/objectives`);
+        const next = reprocessSteps(fresh.progress);
+        if (!next.steps.length) {                       // finished: show the new draft
+          clearInterval(progressTimer);
+          renderReview(app, videoId);
+          return;
+        }
+        lesson.progress = fresh.progress;
+        draw(next);
+        if (!next.running) clearInterval(progressTimer);
+      } catch {
+        /* a missed poll is fine - try again in 5 s */
+      }
+    }, 5000);
+  }
+  return el("section", { className: "reprocess-progress" }, heading, list);
 }
 
 export async function renderReview(app, videoId) {
@@ -545,6 +610,7 @@ export async function renderReview(app, videoId) {
         el("small", {}, "Leave blank to keep the order lessons were published in. Lower numbers come first.")),
       titleStatus,
       suggestion,
+      progressTracker(lesson, app, videoId),
       draftWarningPanel(lesson),
       lesson.languageWarning ? el("p", { className: "safety unchecked", role: "alert" }, "⚠ ", lesson.languageWarning) : null,
       safetyPanel(lesson, seek),
