@@ -141,6 +141,9 @@ def get_objectives(video_id):
                           "sourceLanguage": lesson.get("sourceLanguage") or "en",          # the language actually spoken
                           "spokenLanguage": lesson.get("spokenLanguage") or "",            # "" = detected automatically
                           "languageWarning": lesson.get("languageWarning"),
+                          # lines a teacher should listen to (Transcribe unsure / ClipSensei's sense-check), minus checked ones
+                          "linesToCheck": [{**line, "index": int(line["index"])} for line in lesson.get("linesToCheck") or []
+                                           if int(line["index"]) not in {int(i) for i in lesson.get("checkedLines") or []}],
                           # live progress of a redraft / re-transcribe, for the tracker on the review page
                           "progress": progress_of(lesson),
                           "subtitleVersion": int(lesson.get("subtitleVersion") or 0),     # sent back when saving edits
@@ -291,7 +294,18 @@ def save_lesson_extras(video_id, body, user_id):
                                                                     ("about", values.get(":about"))) if v is not None}})
 
 
+def mark_lines_checked(video_id, lines):
+    """The educator listened and the line is right (or they fixed it): take it off "Lines to check"."""
+    if not isinstance(lines, list) or not 1 <= len(lines) <= 200 or not all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in lines):
+        return response(400, {"message": "checkedLines must be a list of line numbers"})
+    table(TABLE_NAME).update_item(Key={"PK": f"VIDEO#{video_id}", "SK": "META"}, UpdateExpression="ADD checkedLines :lines",
+                                  ExpressionAttributeValues={":lines": set(lines)})
+    return response(200, {"message": "Marked as checked", "checkedLines": sorted(lines)})
+
+
 def rename_lesson(video_id, body, user_id):
+    if "checkedLines" in body and len(body) == 1:
+        return mark_lines_checked(video_id, body["checkedLines"])
     if "reflectionQuestions" in body and "title" not in body and "position" not in body:
         return save_reflection_questions(video_id, body["reflectionQuestions"], user_id)
     if ("teacherNotes" in body or "about" in body) and "title" not in body and "position" not in body:
@@ -676,6 +690,9 @@ def save_subtitles(video_id, lang, body, user_id):
 
     new_version = version + 1
     source = lesson.get("sourceLanguage") or "en"
+    if lang == source:                              # fixed lines come off "Lines to check"
+        table(TABLE_NAME).update_item(Key=lesson_key, UpdateExpression="ADD checkedLines :lines",
+                                      ExpressionAttributeValues={":lines": {edit["index"] for edit in edits}})
     media_put(subtitle_path(video_id, lang, new_version), edited, "text/vtt")
     # Every other language moves to the new version too: copied now (so nothing goes missing), and - if the
     # ORIGINAL was edited - re-translated from the corrected text in the background

@@ -318,6 +318,53 @@ function subtitleEditor(lesson, videoId, player, reload) {
   const search = el("input", { type: "search", placeholder: "Find a word…", ariaLabel: "Find a word in the subtitles" });
   const follow = el("input", { type: "checkbox", checked: true, id: "follow-video" });
   const list = el("ol", { className: "cue-list" });
+  const checkPanel = el("div");
+  let toCheck = [...(lesson.linesToCheck || [])];
+
+  // A line's text with the words Transcribe was unsure of highlighted (as text nodes - never innerHTML)
+  const highlighted = (text, words) => {
+    if (!words?.length) return [text];
+    const escape = (word) => word.replace(/[.*+?^$()|[\]\\{}]/g, "\\$&");   // treat each word literally
+    const pattern = new RegExp("(" + words.map(escape).join("|") + ")", "gi");
+    return text.split(pattern).map((part, i) => (i % 2 ? el("mark", {}, part) : part));
+  };
+
+  // "Lines to check": the few lines most likely to be misheard - listen, fix or confirm
+  const drawCheckPanel = () => {
+    rows.forEach((row) => row.classList.remove("flagged"));
+    if (picker.value !== source || !toCheck.length) return void checkPanel.replaceChildren();
+    toCheck.forEach((line) => rows[line.index]?.classList.add("flagged"));
+    checkPanel.replaceChildren(el("section", { className: "lines-to-check" },
+      el("h3", {}, `Lines to check (${toCheck.length})`),
+      el("p", { className: "meta" }, "ClipSensei can't hear the film, so it points you at the lines most likely to be wrong. ",
+        "Listen to each one, then fix it or confirm it's right."),
+      el("ul", {}, ...toCheck.map((line) => el("li", {},
+        el("button", { type: "button", className: "btn ghost small", title: "Play this line",
+                       onclick: () => { const cue = cues[line.index]; if (cue) { player.video.currentTime = cue.start; player.video.play().catch(() => {}); } } },
+          `▶ ${line.start}`),
+        el("div", { className: "check-body" },
+          el("p", { className: "check-text" }, ...highlighted(line.text, line.words)),
+          el("p", { className: "meta" }, line.reason),
+          line.suggestion ? el("p", { className: "check-suggestion" }, "Suggested: ", el("strong", {}, line.suggestion)) : null),
+        el("div", { className: "check-actions" },
+          line.suggestion ? el("button", { type: "button", className: "btn ghost small", onclick: () => {
+            const box = rows[line.index]?.querySelector("textarea");
+            if (!box) return;
+            box.value = line.suggestion;
+            box.dispatchEvent(new Event("input"));
+            rows[line.index].scrollIntoView({ block: "center", behavior: "smooth" });
+            status.textContent = "Suggestion added - listen, adjust if needed, then Save subtitle changes.";
+          } }, "Use suggestion") : null,
+          el("button", { type: "button", className: "btn ghost small", onclick: async () => {
+            try {
+              await api(`/lessons/${enc(videoId)}`, { method: "PUT", body: { checkedLines: [line.index] } });
+              toCheck = toCheck.filter((l) => l.index !== line.index);
+              drawCheckPanel();
+            } catch (error) {
+              status.textContent = error.message;
+            }
+          } }, "✓ It's right")))))));
+  };
   const note = el("p", { className: "meta" });
   const status = el("span", { className: "status", role: "status" });
   let cues = [];
@@ -352,6 +399,7 @@ function subtitleEditor(lesson, videoId, player, reload) {
         return row;
       });
       list.replaceChildren(...rows);
+      drawCheckPanel();
       status.textContent = `${cues.length} lines`;
       filter();
     } catch (error) {
@@ -407,6 +455,7 @@ function subtitleEditor(lesson, videoId, player, reload) {
     el("div", { className: "row-input" }, el("label", {}, "Language ", picker), search,
       el("label", { className: "follow", htmlFor: "follow-video" }, follow, " Follow the video")),
     note,
+    checkPanel,
     list,
     el("div", { className: "row-input" }, el("button", { className: "btn", onclick: save }, "Save subtitle changes"), status),
   );

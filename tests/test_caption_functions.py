@@ -363,4 +363,17 @@ def test_the_warning_is_saved_on_the_lesson():
     pt._table = table2
     pt.handler({"videoId": "v1", "transcribe": {"language": "gl"}}, None)
     assert table2.updates[0]["ExpressionAttributeValues"][":src"] == "gl"
-    assert table2.updates[0]["UpdateExpression"].endswith("REMOVE languageWarning")
+    assert table2.updates[0]["UpdateExpression"].endswith("REMOVE linesToCheck, checkedLines, languageWarning")
+
+
+# ---- "Lines to check": words Transcribe was unsure of ----
+
+def test_unsure_words_are_mapped_to_their_subtitle_lines():
+    pt = load("prepare_transcript")
+    vtt = ("WEBVTT\n\n1\n00:00:23.000 --> 00:00:24.000\nSom Paula,\n\n"
+           "2\n00:00:33.000 --> 00:00:37.000\nDende pequena interesoume moito amar porque eu vía\n")
+    items = [{"type": "pronunciation", "start_time": "23.1", "alternatives": [{"content": "Som", "confidence": "0.42"}]},
+             {"type": "pronunciation", "start_time": "23.5", "alternatives": [{"content": "Paula", "confidence": "0.99"}]},
+             {"type": "pronunciation", "start_time": "35.2", "alternatives": [{"content": "amar", "confidence": "0.31"}]},
+             {"type": "punctuation", "alternatives": [{"content": ",", "confidence": "0.0"}]}]
+    assert pt.unsure_lines({"results": {"items": items}}, vtt) == [{"index": 0, "words": ["Som"]}, {"index": 1, "words": ["amar"]}]

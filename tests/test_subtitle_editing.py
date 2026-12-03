@@ -37,6 +37,9 @@ class FakeTable:
 
     def update_item(self, **kwargs):
         values = kwargs["ExpressionAttributeValues"]
+        if kwargs["UpdateExpression"] == "ADD checkedLines :lines":       # fixed lines come off "Lines to check"
+            self.item["checkedLines"] = set(self.item.get("checkedLines", set())) | values[":lines"]
+            return
         if "subtitleVersion" in self.item and self.item["subtitleVersion"] != values[":old"]:
             raise ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "UpdateItem")
         self.item.update(subtitleVersion=values[":new"], subtitlesEditedBy=values[":u"])
@@ -139,3 +142,9 @@ def test_a_blank_line_in_an_edit_cannot_break_the_file():
 def test_only_educators_can_edit_subtitles():
     m = setup()
     assert save(m, "es", {"version": 0, "cues": [{"index": 0, "text": "x"}]}, groups="learners")["statusCode"] == 403
+
+
+def test_saving_a_fix_to_the_original_takes_it_off_the_lines_to_check():
+    m = setup()
+    save(m, "es", {"version": 0, "cues": [{"index": 0, "text": "Tomaseca,"}]})
+    assert m._tables["app"].item["checkedLines"] == {0}

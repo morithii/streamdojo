@@ -162,13 +162,49 @@ def import_subtitles(video_id, version):
                     ContentType="application/json")
     table().update_item(
         Key={"PK": f"VIDEO#{video_id}", "SK": "META"},
-        UpdateExpression="SET captionStatus = :t, transcriptPath = :p, sourceLanguage = :src ADD subtitleLanguages :langs",
+        UpdateExpression=("SET captionStatus = :t, transcriptPath = :p, sourceLanguage = :src, unsureLines = :none "
+                          "ADD subtitleLanguages :langs REMOVE linesToCheck, checkedLines"),   # imported: nothing was guessed
         ExpressionAttributeValues={":t": "TRANSCRIBED", ":p": f"{prefix}/clean.json", ":src": main,
-                                   ":langs": set(languages)},
+                                   ":langs": set(languages), ":none": []},
     )
     targets = [lang for lang in LANGUAGES if lang not in languages]     # translate only what's missing
     return {"videoId": video_id, "segments": len(segments), "sourceLang": main, "targets": targets,
             "corrections": 0, "version": int(version) if version else None, "imported": languages}
+
+
+LOW_WORD_CONFIDENCE = 0.5
+MAX_UNSURE_LINES = 80
+
+
+def cue_times(vtt_text):
+    """[(start, end)] in seconds for each subtitle line, in the editor's order (line 0 = first spoken line)."""
+    def seconds(stamp):
+        parts = stamp.strip().split()[0].split(":")
+        return float(parts[-1]) + 60 * int(parts[-2]) + (3600 * int(parts[-3]) if len(parts) == 3 else 0)
+    times = []
+    for block in vtt_text.replace("\r\n", "\n").strip().split("\n\n"):
+        timing = next((line for line in block.split("\n") if "-->" in line), None)
+        if timing:
+            start, end = timing.split("-->")
+            times.append((seconds(start), seconds(end)))
+    return times
+
+
+def unsure_lines(transcribe_json, vtt_text):
+    """[{"index": line, "words": [...]}] - subtitle lines holding a word Transcribe was less than 50% sure of."""
+    times = cue_times(vtt_text)
+    unsure = {}
+    for item in transcribe_json.get("results", {}).get("items", []):
+        if item.get("type") != "pronunciation" or "start_time" not in item:
+            continue
+        best = (item.get("alternatives") or [{}])[0]
+        if float(best.get("confidence", 1)) >= LOW_WORD_CONFIDENCE:
+            continue
+        at = float(item["start_time"])
+        index = next((i for i, (start, end) in enumerate(times) if start - 0.05 <= at < end + 0.05), None)
+        if index is not None:
+            unsure.setdefault(index, []).append(best.get("content", ""))
+    return [{"index": i, "words": words} for i, words in sorted(unsure.items())][:MAX_UNSURE_LINES]
 
 
 def handler(event, context):
@@ -201,12 +237,14 @@ def handler(event, context):
                     Body=correct_vtt(vtt, corrections).encode("utf-8"), ContentType="text/vtt",
                     CacheControl="no-cache")     # an educator may edit it later: never let a cache keep an old copy
 
+    unsure = unsure_lines(transcribe_json, vtt)
     table().update_item(
         Key={"PK": f"VIDEO#{video_id}", "SK": "META"},
-        UpdateExpression=("SET captionStatus = :t, transcriptPath = :p, sourceLanguage = :src"
+        # A new transcript: new lines, so earlier "lines to check" and lines marked as checked no longer apply
+        UpdateExpression=("SET captionStatus = :t, transcriptPath = :p, sourceLanguage = :src, unsureLines = :unsure"
                           + (", languageWarning = :warn" if warning else "") + " ADD subtitleLanguages :lang"
-                          + ("" if warning else " REMOVE languageWarning")),
-        ExpressionAttributeValues={":t": "TRANSCRIBED", ":p": f"{prefix}/clean.json",
+                          + " REMOVE linesToCheck, checkedLines" + ("" if warning else ", languageWarning")),
+        ExpressionAttributeValues={":t": "TRANSCRIBED", ":p": f"{prefix}/clean.json", ":unsure": unsure,
                                    ":src": source, ":lang": {source}, **({":warn": warning} if warning else {})},
     )
     targets = [lang for lang in LANGUAGES if lang != source]   # the other four (all five for a Galician film)

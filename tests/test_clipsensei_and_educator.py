@@ -528,3 +528,56 @@ def test_age_is_judged_by_content_and_a_person_comes_first():
     assert "All ages (KS1 and above)" in gen.SYSTEM_PROMPT
     assert "the FIRST objective must be about that person" in gen.SYSTEM_PROMPT
     assert "Galician" in gen.SYSTEM_PROMPT
+
+
+# ---- "Lines to check": ClipSensei's sense-check joined with Transcribe's unsure words ----
+
+PAULA_VTT = ("WEBVTT\n\n1\n00:00:23.000 --> 00:00:24.000\nSom Paula,\n\n"
+             "2\n00:00:33.000 --> 00:00:37.000\nDende pequena interesoume moito amar porque eu vía\n\n"
+             "3\n00:00:37.000 --> 00:00:38.000\no meu pai,\n")
+
+
+class PaulaS3(FakeS3):
+    def get_object(self, Bucket, Key):
+        body = PAULA_VTT if Key.endswith(".vtt") else json.dumps(SEGMENTS)
+
+        class Body:
+            def read(self_inner):
+                return body.encode()
+        return {"Body": Body()}
+
+
+def test_lines_to_check_combine_unsure_words_and_claudes_suggestions():
+    check = {"lines": [{"line": 1, "reason": "'amar' (to love) doesn't fit - she is talking about the sea",
+                        "suggestion": "Dende pequena interesoume moito o mar porque eu vía"},
+                       {"line": 99, "reason": "no such line"}]}
+    gen, app, _ = setup_generator({**GOOD, "transcriptUsable": True}, {"sensitiveMoments": []}, check)
+    gen._clients["s3"] = PaulaS3()
+    app.items[("VIDEO#v1", "META")].update(sourceLanguage="gl", unsureLines=[{"index": 0, "words": ["Som"]}])
+    gen.handler({"videoId": "v1"}, None)
+    third = gen._clients["bedrock-runtime"].calls[2]
+    assert third["toolConfig"]["toolChoice"] == {"tool": {"name": "save_lines_to_check"}}
+    assert "in Galician" in third["system"][0]["text"] and '[1, "Dende pequena' in third["messages"][0]["content"][0]["text"]
+    lines = app.items[("VIDEO#v1", "META")]["linesToCheck"]
+    assert [l["index"] for l in lines] == [0, 1]                                   # line 99 doesn't exist: dropped
+    assert lines[0]["words"] == ["Som"] and lines[0]["start"] == "00:23"
+    assert lines[1]["suggestion"].endswith("o mar porque eu vía") and "sea" in lines[1]["reason"]
+
+
+def test_imported_subtitles_are_not_sense_checked():
+    gen, app, _ = setup_generator({**GOOD, "transcriptUsable": True}, {"sensitiveMoments": []})
+    gen._clients["s3"] = PaulaS3()
+    app.items[("VIDEO#v1", "META")].update(importedSubtitles=["gl"])
+    gen.handler({"videoId": "v1"}, None)
+    assert len(gen._clients["bedrock-runtime"].calls) == 2 and "linesToCheck" not in app.items[("VIDEO#v1", "META")]
+
+
+def test_checked_lines_drop_off_the_list():
+    edu, app, _ = setup_educator()
+    app.items[("VIDEO#v1", "META")].update(linesToCheck=[{"index": 0, "start": "00:23", "text": "Som Paula,"},
+                                                         {"index": 1, "start": "00:33", "text": "…amar…"}],
+                                           checkedLines={0})
+    body = json.loads(edu.handler(educator_event("educators", "GET", "/lessons/{videoId}/objectives", {"videoId": "v1"}), None)["body"])
+    assert [l["index"] for l in body["linesToCheck"]] == [1]
+    route = "/lessons/{videoId}"
+    assert edu.handler(educator_event("educators", "PUT", route, {"videoId": "v1"}, {"checkedLines": ["x"]}), None)["statusCode"] == 400

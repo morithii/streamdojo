@@ -608,3 +608,16 @@ a.btn { display: inline-block; text-decoration: none; margin-top: 1rem; }
 .sd-dialog input { width: 100%; margin: 0.3rem 0; }
 .sd-dialog-actions { display: flex; justify-content: flex-end; gap: 0.6rem; margin-top: 1rem; }
 .btn.danger-solid { background: var(--miss); border-color: var(--miss); color: #1b0c0a; }
+
+/* "Lines to check" at the top of the subtitle editor */
+.lines-to-check { border: 1px solid var(--partial); background: color-mix(in srgb, var(--partial) 8%, var(--panel));
+  border-radius: var(--radius); padding: 0.8rem 1rem; margin: 0.6rem 0; }
+.lines-to-check h3 { margin: 0 0 0.3rem; font-size: 1rem; }
+.lines-to-check ul { list-style: none; margin: 0.4rem 0 0; padding: 0; display: grid; gap: 0.6rem; }
+.lines-to-check li { display: grid; grid-template-columns: auto 1fr auto; gap: 0.6rem; align-items: start; }
+.lines-to-check .check-text { margin: 0; font-weight: 600; }
+.lines-to-check .check-suggestion { margin: 0.2rem 0 0; }
+.lines-to-check .check-actions { display: flex; flex-direction: column; gap: 0.3rem; }
+.lines-to-check mark { background: color-mix(in srgb, var(--partial) 45%, transparent); color: inherit; border-radius: 3px; padding: 0 2px; }
+.cue.flagged { border-left-color: var(--partial); }
+@media (max-width: 640px) { .lines-to-check li { grid-template-columns: 1fr; } .lines-to-check .check-actions { flex-direction: row; } }
