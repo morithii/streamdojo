@@ -691,9 +691,11 @@ Resources:
                 - s3:GetObject
                 - s3:PutObject
               Resource: !Sub ${ProcessedBucket.Arn}/processed/*
-            - Sid: UpdateLessonCaptions
+            - Sid: UpdateLessonCaptionsAndReadCorrections
               Effect: Allow
-              Action: dynamodb:UpdateItem
+              Action:
+                - dynamodb:UpdateItem
+                - dynamodb:GetItem          # the educators' subtitle corrections (PK VOCAB)
               Resource: !GetAtt AppTable.Arn
 
   # Translates the original-language subtitles into one language (called 4x in parallel)

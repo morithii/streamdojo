@@ -2,14 +2,17 @@
 
 1. Reads Transcribe's JSON and writes a clean transcript (sentences with start
    times) for ClipSensei to generate learning objectives from later.
-2. Finds the language Transcribe detected (e.g. es-ES for a Spanish film) and copies
+2. Finds the language Transcribe detected (e.g. es-ES for a Spanish film) and writes
    the subtitles to subtitles.<lang>.vtt (e.g. subtitles.es.vtt, the name the player expects).
+   Educators' corrections for that language ("toma seca" => "Tomaseca") are applied first,
+   so the translations and ClipSensei all start from the corrected words.
 3. Marks the lesson's captions TRANSCRIBED, records the spoken language and adds it
    to the lesson's subtitle languages.
 4. Returns the spoken language and the other StreamDojo languages to translate into.
 """
 import json
 import os
+import re
 
 import boto3
 
@@ -64,6 +67,37 @@ def spoken_language(transcribe_json):
     return lang if lang in LANGUAGES else DEFAULT_LANGUAGE
 
 
+def load_corrections(lang):
+    """The educators' fixes for this language, longest first (so "toma seca fuerte" wins over "toma seca")."""
+    item = table().get_item(Key={"PK": "VOCAB", "SK": f"LANG#{lang}"}).get("Item") or {}
+    fixes = [f for f in item.get("corrections", []) if f.get("from") and f.get("to")]
+    return sorted(fixes, key=lambda f: len(f["from"]), reverse=True)
+
+
+def correct(text, corrections):
+    """Replace whole words/phrases only, ignoring case: "Toma Seca," -> "Tomaseca," but "tomaseca" is left alone."""
+    for fix in corrections:
+        words = [re.escape(word) for word in fix["from"].split()]
+        pattern = re.compile(r"(?<!\w)" + r"\s+".join(words) + r"(?!\w)", re.IGNORECASE)
+        text = pattern.sub(lambda _match, right=fix["to"]: right, text)
+    return text
+
+
+def correct_vtt(vtt_text, corrections):
+    """Apply corrections to the spoken text of each cue only - never to the header, cue numbers or timings."""
+    if not corrections:
+        return vtt_text
+    blocks = vtt_text.replace("\r\n", "\n").split("\n\n")
+    out = []
+    for block in blocks:
+        lines = block.split("\n")
+        timing = next((i for i, line in enumerate(lines) if "-->" in line), None)
+        if timing is not None:
+            lines = lines[: timing + 1] + [correct(line, corrections) for line in lines[timing + 1:]]
+        out.append("\n".join(lines))
+    return "\n\n".join(out)
+
+
 def handler(event, context):
     video_id = event["videoId"]
     prefix = f"processed/{video_id}/transcript"
@@ -73,13 +107,18 @@ def handler(event, context):
     transcribe_json = json.loads(raw)
     source = spoken_language(transcribe_json)
     clean = clean_transcript(transcribe_json)
+    corrections = load_corrections(source)
+    if corrections:
+        clean["text"] = correct(clean["text"], corrections)
+        for segment in clean["segments"]:
+            segment["text"] = correct(segment["text"], corrections)
     clean["language"] = source                   # ClipSensei knows what it is reading
     s3().put_object(Bucket=MEDIA_BUCKET, Key=f"{prefix}/clean.json",
                     Body=json.dumps(clean).encode(), ContentType="application/json")
 
-    s3().copy_object(Bucket=MEDIA_BUCKET, Key=f"{prefix}/subtitles.{source}.vtt",
-                     CopySource={"Bucket": MEDIA_BUCKET, "Key": f"{prefix}/{job}.vtt"},
-                     ContentType="text/vtt", MetadataDirective="REPLACE")
+    vtt = s3().get_object(Bucket=MEDIA_BUCKET, Key=f"{prefix}/{job}.vtt")["Body"].read().decode("utf-8")
+    s3().put_object(Bucket=MEDIA_BUCKET, Key=f"{prefix}/subtitles.{source}.vtt",
+                    Body=correct_vtt(vtt, corrections).encode("utf-8"), ContentType="text/vtt")
 
     table().update_item(
         Key={"PK": f"VIDEO#{video_id}", "SK": "META"},
@@ -88,4 +127,5 @@ def handler(event, context):
                                    ":src": source, ":lang": {source}},
     )
     targets = [lang for lang in LANGUAGES if lang != source]   # always the other four
-    return {"videoId": video_id, "segments": len(clean["segments"]), "sourceLang": source, "targets": targets}
+    return {"videoId": video_id, "segments": len(clean["segments"]), "sourceLang": source, "targets": targets,
+            "corrections": len(corrections)}

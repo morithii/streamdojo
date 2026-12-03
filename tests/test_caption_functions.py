@@ -89,11 +89,15 @@ class FakeS3:
 
 
 class FakeTable:
-    def __init__(self):
-        self.updates = []
+    def __init__(self, items=None):
+        self.updates, self.items = [], dict(items or {})
 
     def update_item(self, **kwargs):
         self.updates.append(kwargs)
+
+    def get_item(self, Key):
+        item = self.items.get((Key["PK"], Key["SK"]))
+        return {"Item": item} if item else {}
 
 
 def spanish_transcribe_json(code="es-ES"):
@@ -112,11 +116,13 @@ def test_spoken_language_is_read_from_transcribe_and_falls_back_to_english():
 
 def test_spanish_film_gets_spanish_subtitles_and_four_translation_targets():
     pt = load("prepare_transcript")
-    s3, table = FakeS3({"processed/v1/transcript/streamdojo-v1.json": spanish_transcribe_json()}), FakeTable()
+    s3 = FakeS3({"processed/v1/transcript/streamdojo-v1.json": spanish_transcribe_json(),
+                 "processed/v1/transcript/streamdojo-v1.vtt": VTT})
+    table = FakeTable()
     pt._s3, pt._table = s3, table
     result = pt.handler({"videoId": "v1"}, None)
     assert result["sourceLang"] == "es" and result["targets"] == ["en", "fr", "it", "el"]
-    assert s3.copies == [("processed/v1/transcript/streamdojo-v1.vtt", "processed/v1/transcript/subtitles.es.vtt")]
+    assert s3.puts["processed/v1/transcript/subtitles.es.vtt"].decode() == VTT    # no corrections: unchanged
     assert json.loads(s3.puts["processed/v1/transcript/clean.json"])["language"] == "es"
     values = table.updates[0]["ExpressionAttributeValues"]
     assert values[":lang"] == {"es"} and values[":src"] == "es"
@@ -141,3 +147,42 @@ def test_translation_uses_the_spoken_language_as_source():
 def test_clipsensei_writes_in_english_whatever_the_spoken_language():
     go = load("generate_objectives")
     assert "Always write everything you\nproduce in British English" in go.SYSTEM_PROMPT
+
+
+# ---- educators' corrections: "toma seca" => "Tomaseca", applied after Transcribe ----
+
+SPANISH_VTT = """WEBVTT
+
+41
+00:03:25.000 --> 00:03:27.000
+Toma Seca,
+
+42
+00:03:27.000 --> 00:03:30.000
+la toma seca no es para emborrachar.
+"""
+
+
+def test_corrections_fix_subtitles_and_transcript_but_never_timings():
+    pt = load("prepare_transcript")
+    transcribe_json = json.dumps({"results": {"language_code": "es-US",
+                                              "transcripts": [{"transcript": "Toma Seca, la toma seca no es para emborrachar."}],
+                                              "audio_segments": [{"start_time": "205", "transcript": "Toma Seca, la toma seca no es para emborrachar."}]}})
+    s3 = FakeS3({"processed/v1/transcript/streamdojo-v1.json": transcribe_json,
+                 "processed/v1/transcript/streamdojo-v1.vtt": SPANISH_VTT})
+    table = FakeTable({("VOCAB", "LANG#es"): {"corrections": [{"from": "toma seca", "to": "Tomaseca"}]}})
+    pt._s3, pt._table = s3, table
+    result = pt.handler({"videoId": "v1"}, None)
+    assert result["corrections"] == 1
+    vtt = s3.puts["processed/v1/transcript/subtitles.es.vtt"].decode()
+    assert "Tomaseca,\n" in vtt and "la Tomaseca no es" in vtt and "oma Seca" not in vtt
+    assert "00:03:25.000 --> 00:03:27.000" in vtt and "\n41\n" in vtt          # timings and cue numbers untouched
+    clean = json.loads(s3.puts["processed/v1/transcript/clean.json"])
+    assert clean["segments"][0]["text"].startswith("Tomaseca, la Tomaseca")  # ClipSensei reads the fixed words
+
+
+def test_corrections_match_whole_words_only_and_longest_first():
+    pt = load("prepare_transcript")
+    fixes = sorted([{"from": "toma", "to": "TOMA"}, {"from": "toma seca", "to": "Tomaseca"}],
+                   key=lambda f: len(f["from"]), reverse=True)
+    assert pt.correct("toma seca, tomate, toma", fixes) == "Tomaseca, tomate, TOMA"

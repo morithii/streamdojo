@@ -369,6 +369,31 @@ def clean_terms(raw):
     return terms, None
 
 
+MAX_CORRECTIONS = 200
+
+
+def clean_corrections(raw):
+    """Return (corrections, error). Each is {"from": what Transcribe writes, "to": what it should say},
+    applied by PrepareTranscript to the subtitles after Transcribe - guaranteed, unlike a vocabulary hint."""
+    if raw is None:
+        return [], None
+    if not isinstance(raw, list) or len(raw) > MAX_CORRECTIONS:
+        return None, f"corrections must be a list of up to {MAX_CORRECTIONS} fixes"
+    fixes, seen = [], set()
+    for item in raw:
+        wrong = " ".join(str((item or {}).get("from", "")).split()) if isinstance(item, dict) else ""
+        right = " ".join(str((item or {}).get("to", "")).split()) if isinstance(item, dict) else ""
+        if not wrong and not right:
+            continue
+        if not 2 <= len(wrong) <= 100 or not 1 <= len(right) <= 100 or "-->" in wrong + right \
+                or not any(ch.isalpha() for ch in wrong):
+            return None, f"Each fix needs a wrong phrase and the right one, e.g. toma seca => Tomaseca (got “{wrong} => {right}”)"
+        if wrong.lower() not in seen:
+            seen.add(wrong.lower())
+            fixes.append({"from": wrong, "to": right})
+    return fixes, None
+
+
 def vocabulary_state(dialect):
     try:
         found = client("transcribe").get_vocabulary(VocabularyName=vocabulary_name(dialect))
@@ -382,6 +407,7 @@ def get_vocabulary():
              table(TABLE_NAME).query(KeyConditionExpression=Key("PK").eq("VOCAB"))["Items"] if item["SK"].startswith("LANG#")}
     languages = [{"lang": lang, "label": LANGUAGE_NAMES.get(lang, lang),
                   "terms": [t.replace("-", " ") for t in saved.get(lang, {}).get("terms", [])],
+                  "corrections": saved.get(lang, {}).get("corrections", []),
                   "updatedAt": saved.get(lang, {}).get("updatedAt"),
                   "vocabularies": [vocabulary_state(d) for d in dialects]}
                  for lang, dialects in VOCAB_DIALECTS.items()]
@@ -394,8 +420,14 @@ def save_vocabulary(lang, body, user_id):
     terms, error = clean_terms(body.get("terms"))
     if error:
         return response(400, {"message": error})
+    corrections, error = clean_corrections(body.get("corrections"))
+    if error:
+        return response(400, {"message": error})
+    key = {"PK": "VOCAB", "SK": f"LANG#{lang}"}
+    previous = table(TABLE_NAME).get_item(Key=key).get("Item") or {}
+    words_changed = terms != previous.get("terms", [])
     transcribe = client("transcribe")
-    for dialect in VOCAB_DIALECTS[lang]:
+    for dialect in (VOCAB_DIALECTS[lang] if words_changed else []):   # only corrections changed: Transcribe untouched
         name, state = vocabulary_name(dialect), vocabulary_state(dialect)["state"]
         if not terms:                                # an empty list removes the vocabulary
             if state != "NONE":
@@ -405,13 +437,15 @@ def save_vocabulary(lang, body, user_id):
             return response(409, {"message": "The last change is still being applied - try again in a few minutes."})
         call = transcribe.create_vocabulary if state == "NONE" else transcribe.update_vocabulary
         call(VocabularyName=name, LanguageCode=dialect, Phrases=terms)
-    key = {"PK": "VOCAB", "SK": f"LANG#{lang}"}
-    if terms:
-        table(TABLE_NAME).put_item(Item={**key, "terms": terms, "updatedBy": user_id, "updatedAt": now()})
+    if terms or corrections:
+        table(TABLE_NAME).put_item(Item={**key, "terms": terms, "corrections": corrections,
+                                         "updatedBy": user_id, "updatedAt": now()})
     else:
         table(TABLE_NAME).delete_item(Key=key)
-    return response(200, {"message": "Saved - Transcribe takes a few minutes to get it ready.", "lang": lang,
-                          "terms": [t.replace("-", " ") for t in terms]})
+    message = ("Saved - Transcribe takes a few minutes to get the words ready." if words_changed
+               else "Saved - corrections apply to the next upload.")
+    return response(200, {"message": message, "lang": lang, "terms": [t.replace("-", " ") for t in terms],
+                          "corrections": corrections})
 
 
 def handler(event, context):

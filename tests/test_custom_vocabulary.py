@@ -74,6 +74,10 @@ class FakeTable:
     def __init__(self):
         self.items = {}
 
+    def get_item(self, Key):
+        item = self.items.get((Key["PK"], Key["SK"]))
+        return {"Item": dict(item)} if item else {}
+
     def put_item(self, Item, **kwargs):
         self.items[(Item["PK"], Item["SK"])] = dict(Item)
 
@@ -145,3 +149,28 @@ def test_educators_see_words_and_status_for_every_language():
 def test_only_educators_can_manage_vocabulary():
     m = educator()
     assert call(m, "GET", "/vocabulary", groups="learners")["statusCode"] == 403
+
+
+def test_corrections_are_saved_without_touching_transcribe():
+    m = educator({"streamdojo-dev-es-ES": "READY", "streamdojo-dev-es-US": "READY"})
+    m._tables["app"].put_item(Item={"PK": "VOCAB", "SK": "LANG#es", "terms": ["Tomaseca"]})
+    res = call(m, "PUT", "/vocabulary/{lang}", {"lang": "es"},
+               {"terms": ["Tomaseca"], "corrections": [{"from": " toma   seca ", "to": "Tomaseca"}]})
+    assert res["statusCode"] == 200 and "next upload" in json.loads(res["body"])["message"]
+    assert m._clients["transcribe"].calls == []                       # same words: no new vocabulary build
+    assert m._tables["app"].items[("VOCAB", "LANG#es")]["corrections"] == [{"from": "toma seca", "to": "Tomaseca"}]
+
+
+def test_bad_corrections_are_refused():
+    m = educator()
+    for fixes in ([{"from": "", "to": "x"}], [{"from": "a", "to": "b"}], [{"from": "00:01 --> 00:02", "to": "x"}],
+                  "toma seca => Tomaseca", [{"from": "ok", "to": "x"}] * 201):
+        assert call(m, "PUT", "/vocabulary/{lang}", {"lang": "es"}, {"terms": [], "corrections": fixes})["statusCode"] == 400
+
+
+def test_corrections_alone_keep_the_language_item():
+    m = educator()
+    call(m, "PUT", "/vocabulary/{lang}", {"lang": "es"}, {"terms": [], "corrections": [{"from": "toma seca", "to": "Tomaseca"}]})
+    assert ("VOCAB", "LANG#es") in m._tables["app"].items
+    body = json.loads(call(m, "GET", "/vocabulary")["body"])
+    assert next(l for l in body["languages"] if l["lang"] == "es")["corrections"][0]["to"] == "Tomaseca"
