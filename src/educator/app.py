@@ -440,17 +440,20 @@ def get_vocabulary():
 def save_vocabulary(lang, body, user_id):
     if lang not in VOCAB_DIALECTS:
         return response(400, {"message": "language must be one of " + ", ".join(VOCAB_DIALECTS)})
-    terms, error = clean_terms(body.get("terms"))
-    if error:
-        return response(400, {"message": error})
-    corrections, error = clean_corrections(body.get("corrections"))
-    if error:
-        return response(400, {"message": error})
-    keep, error = clean_keep(body.get("keep"))
-    if error:
-        return response(400, {"message": error})
     key = {"PK": "VOCAB", "SK": f"LANG#{lang}"}
     previous = table(TABLE_NAME).get_item(Key=key).get("Item") or {}
+    # A list that isn't in the request is KEPT as it is - so an older page (or a script) that only
+    # sends some of the lists can never wipe the others by accident. Send [] to clear one on purpose.
+    terms, error = clean_terms(body["terms"]) if "terms" in body else (list(previous.get("terms", [])), None)
+    if error:
+        return response(400, {"message": error})
+    corrections, error = (clean_corrections(body["corrections"]) if "corrections" in body
+                          else (list(previous.get("corrections", [])), None))
+    if error:
+        return response(400, {"message": error})
+    keep, error = clean_keep(body["keep"]) if "keep" in body else (list(previous.get("keep", [])), None)
+    if error:
+        return response(400, {"message": error})
     words_changed = terms != previous.get("terms", [])
     transcribe = client("transcribe")
     for dialect in (VOCAB_DIALECTS[lang] if words_changed else []):   # only corrections changed: Transcribe untouched

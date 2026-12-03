@@ -184,3 +184,14 @@ def test_never_translate_names_are_saved_and_validated():
     assert m._clients["transcribe"].calls == []
     for bad in (["<b>x</b>"], ["123"], "Tomaseca", ["x"] * 201):
         assert call(m, "PUT", "/vocabulary/{lang}", {"lang": "es"}, {"terms": [], "keep": bad})["statusCode"] == 400
+
+
+def test_lists_missing_from_a_save_are_kept_not_wiped():
+    m = educator({"streamdojo-dev-es-ES": "READY", "streamdojo-dev-es-US": "READY"})
+    m._tables["app"].put_item(Item={"PK": "VOCAB", "SK": "LANG#es", "terms": ["Tomaseca"],
+                                    "corrections": [{"from": "toma seca", "to": "Tomaseca"}], "keep": ["Tomaseca"]})
+    call(m, "PUT", "/vocabulary/{lang}", {"lang": "es"}, {"terms": ["Tomaseca"]})        # an old page: words only
+    saved = m._tables["app"].items[("VOCAB", "LANG#es")]
+    assert saved["corrections"] == [{"from": "toma seca", "to": "Tomaseca"}] and saved["keep"] == ["Tomaseca"]
+    call(m, "PUT", "/vocabulary/{lang}", {"lang": "es"}, {"keep": []})                    # [] clears on purpose
+    assert m._tables["app"].items[("VOCAB", "LANG#es")]["keep"] == []
