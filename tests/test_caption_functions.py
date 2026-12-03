@@ -186,3 +186,33 @@ def test_corrections_match_whole_words_only_and_longest_first():
     fixes = sorted([{"from": "toma", "to": "TOMA"}, {"from": "toma seca", "to": "Tomaseca"}],
                    key=lambda f: len(f["from"]), reverse=True)
     assert pt.correct("toma seca, tomate, toma", fixes) == "Tomaseca, tomate, TOMA"
+
+
+# ---- "never translate": Tomaseca stays Tomaseca in every language ----
+
+def test_protected_names_are_sent_with_do_not_translate_tags_and_come_back_clean():
+    tr = load("translate_subtitles")
+    vtt = "WEBVTT\n\n1\n00:03:25.000 --> 00:03:27.000\nTomaseca, & más\n\n2\n00:03:27.000 --> 00:03:30.000\nSin nombres aquí\n"
+    s3, sent = FakeS3({"processed/v1/transcript/subtitles.es.vtt": vtt}), []
+    table = FakeTable({("VOCAB", "LANG#es"): {"keep": ["Tomaseca"]}})
+
+    class FakeTranslate:
+        def translate_text(self, Text, SourceLanguageCode, TargetLanguageCode):
+            sent.append(Text)
+            # Translate leaves the tagged span alone and translates the rest (simulated)
+            return {"TranslatedText": Text.replace("más", "more").replace("Sin nombres aquí", "No names here")}
+
+    tr._s3, tr._table, tr._translate = s3, table, FakeTranslate()
+    assert tr.handler({"videoId": "v1", "lang": "en", "sourceLang": "es"}, None)["ok"] is True
+    assert sent[0] == '<span translate="no">Tomaseca</span>, &amp; más'      # tagged and HTML-escaped
+    assert sent[1] == "Sin nombres aquí"                                       # no name: plain text, untouched
+    out = s3.puts["processed/v1/transcript/subtitles.en.vtt"].decode()
+    assert "Tomaseca, & more" in out and "<span" not in out and "&amp;" not in out
+    assert "00:03:25.000 --> 00:03:27.000" in out
+
+
+def test_without_a_never_translate_list_nothing_changes():
+    tr = load("translate_subtitles")
+    tr._table = FakeTable()
+    assert tr.load_keep("es") == []
+    assert tr.protect("Tomaseca", []) == ("Tomaseca", False)

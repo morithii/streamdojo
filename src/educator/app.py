@@ -394,6 +394,28 @@ def clean_corrections(raw):
     return fixes, None
 
 
+MAX_KEEP = 200
+
+
+def clean_keep(raw):
+    """Names and places Amazon Translate must leave exactly as they are (e.g. Tomaseca, Buenaventura)."""
+    if raw is None:
+        return [], None
+    if not isinstance(raw, list) or len(raw) > MAX_KEEP:
+        return None, f"never-translate must be a list of up to {MAX_KEEP} names"
+    names, seen = [], set()
+    for item in raw:
+        name = " ".join(str(item).split())
+        if not name:
+            continue
+        if len(name) > 100 or "<" in name or ">" in name or not any(ch.isalpha() for ch in name):
+            return None, f"“{name}” isn't a name that can be kept untranslated"
+        if name.lower() not in seen:
+            seen.add(name.lower())
+            names.append(name)
+    return names, None
+
+
 def vocabulary_state(dialect):
     try:
         found = client("transcribe").get_vocabulary(VocabularyName=vocabulary_name(dialect))
@@ -408,6 +430,7 @@ def get_vocabulary():
     languages = [{"lang": lang, "label": LANGUAGE_NAMES.get(lang, lang),
                   "terms": [t.replace("-", " ") for t in saved.get(lang, {}).get("terms", [])],
                   "corrections": saved.get(lang, {}).get("corrections", []),
+                  "keep": saved.get(lang, {}).get("keep", []),
                   "updatedAt": saved.get(lang, {}).get("updatedAt"),
                   "vocabularies": [vocabulary_state(d) for d in dialects]}
                  for lang, dialects in VOCAB_DIALECTS.items()]
@@ -421,6 +444,9 @@ def save_vocabulary(lang, body, user_id):
     if error:
         return response(400, {"message": error})
     corrections, error = clean_corrections(body.get("corrections"))
+    if error:
+        return response(400, {"message": error})
+    keep, error = clean_keep(body.get("keep"))
     if error:
         return response(400, {"message": error})
     key = {"PK": "VOCAB", "SK": f"LANG#{lang}"}
@@ -437,15 +463,15 @@ def save_vocabulary(lang, body, user_id):
             return response(409, {"message": "The last change is still being applied - try again in a few minutes."})
         call = transcribe.create_vocabulary if state == "NONE" else transcribe.update_vocabulary
         call(VocabularyName=name, LanguageCode=dialect, Phrases=terms)
-    if terms or corrections:
-        table(TABLE_NAME).put_item(Item={**key, "terms": terms, "corrections": corrections,
+    if terms or corrections or keep:
+        table(TABLE_NAME).put_item(Item={**key, "terms": terms, "corrections": corrections, "keep": keep,
                                          "updatedBy": user_id, "updatedAt": now()})
     else:
         table(TABLE_NAME).delete_item(Key=key)
     message = ("Saved - Transcribe takes a few minutes to get the words ready." if words_changed
-               else "Saved - corrections apply to the next upload.")
+               else "Saved - corrections and never-translate names apply to the next upload.")
     return response(200, {"message": message, "lang": lang, "terms": [t.replace("-", " ") for t in terms],
-                          "corrections": corrections})
+                          "corrections": corrections, "keep": keep})
 
 
 def handler(event, context):

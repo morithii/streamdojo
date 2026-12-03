@@ -174,3 +174,13 @@ def test_corrections_alone_keep_the_language_item():
     assert ("VOCAB", "LANG#es") in m._tables["app"].items
     body = json.loads(call(m, "GET", "/vocabulary")["body"])
     assert next(l for l in body["languages"] if l["lang"] == "es")["corrections"][0]["to"] == "Tomaseca"
+
+
+def test_never_translate_names_are_saved_and_validated():
+    m = educator()
+    res = call(m, "PUT", "/vocabulary/{lang}", {"lang": "es"}, {"terms": [], "keep": ["Tomaseca", " María  Reyes Castro ", "tomaseca"]})
+    assert res["statusCode"] == 200
+    assert m._tables["app"].items[("VOCAB", "LANG#es")]["keep"] == ["Tomaseca", "María Reyes Castro"]
+    assert m._clients["transcribe"].calls == []
+    for bad in (["<b>x</b>"], ["123"], "Tomaseca", ["x"] * 201):
+        assert call(m, "PUT", "/vocabulary/{lang}", {"lang": "es"}, {"terms": [], "keep": bad})["statusCode"] == 400

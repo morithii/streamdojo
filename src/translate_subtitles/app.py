@@ -6,7 +6,9 @@ via English. Translates cue by cue so every timestamp stays exactly the same as 
 Never raises for a bad translation: it reports ok=false, so one failed language
 can't break the others or the lesson.
 """
+import html
 import os
+import re
 
 import boto3
 
@@ -55,14 +57,50 @@ def translate_vtt(vtt_text, translate_line):
     return "\n\n".join(out) + "\n"
 
 
+def load_keep(lang):
+    """Names and places educators marked 'never translate' for the spoken language (PK VOCAB)."""
+    try:
+        item = table().get_item(Key={"PK": "VOCAB", "SK": f"LANG#{lang}"}).get("Item") or {}
+    except Exception as err:                    # noqa: BLE001 - a missing list must never stop a translation
+        print(f"Could not read never-translate list: {type(err).__name__}")
+        return []
+    return sorted((k for k in item.get("keep", []) if k), key=len, reverse=True)   # longest first
+
+
+SPAN = re.compile(r"</?span[^>]*>", re.IGNORECASE)
+
+
+def protect(text, keep):
+    """Wrap each protected name in <span translate="no"> (Amazon Translate's do-not-translate tag).
+    Returns (text, True) if anything was wrapped - then the text is sent as HTML, so it's escaped first."""
+    escaped, wrapped = html.escape(text, quote=False), False
+    for name in keep:
+        pattern = re.compile(r"(?<!\w)" + r"\s+".join(re.escape(w) for w in html.escape(name, quote=False).split()) + r"(?!\w)",
+                             re.IGNORECASE)
+        escaped, count = pattern.subn(lambda m: f'<span translate="no">{m.group(0)}</span>', escaped)
+        wrapped = wrapped or count > 0
+    return (escaped, True) if wrapped else (text, False)
+
+
+def unprotect(text):
+    """Remove the tags again and turn &amp; etc. back into plain characters."""
+    return html.unescape(SPAN.sub("", text))
+
+
+def translate_line(text, source, lang, keep):
+    sendable, is_html = protect(text, keep)
+    result = translator().translate_text(Text=sendable, SourceLanguageCode=source, TargetLanguageCode=lang)["TranslatedText"]
+    return unprotect(result) if is_html else result
+
+
 def handler(event, context):
     video_id, lang = event["videoId"], event["lang"]
     source = event.get("sourceLang", "en")      # the spoken language, detected by Transcribe
     prefix = f"processed/{video_id}/transcript"
     try:
         original = s3().get_object(Bucket=MEDIA_BUCKET, Key=f"{prefix}/subtitles.{source}.vtt")["Body"].read().decode()
-        translated = translate_vtt(original, lambda text: translator().translate_text(
-            Text=text, SourceLanguageCode=source, TargetLanguageCode=lang)["TranslatedText"])
+        keep = load_keep(source)                # e.g. "Tomaseca" stays "Tomaseca" in every language
+        translated = translate_vtt(original, lambda text: translate_line(text, source, lang, keep))
         key = f"{prefix}/subtitles.{lang}.vtt"
         s3().put_object(Bucket=MEDIA_BUCKET, Key=key, Body=translated.encode(), ContentType="text/vtt")
         # ADD to a string set is atomic, so the 4 parallel translations never overwrite each other

@@ -490,15 +490,18 @@ function vocabularyCard(language, reload) {
                                ariaLabel: `${language.label} words`, placeholder: "One word or phrase per line" });
   const fixes = el("textarea", { rows: 4, value: formatCorrections(language.corrections),
                                  ariaLabel: `${language.label} corrections`, placeholder: "toma seca => Tomaseca" });
+  const keepBox = el("textarea", { rows: 3, value: (language.keep || []).join("\n"),
+                                   ariaLabel: `${language.label} names never to translate`, placeholder: "Tomaseca\nBuenaventura" });
   const status = el("span", { className: "status", role: "status" });
   const save = async () => {
     status.textContent = "Saving…";
     const terms = box.value.split("\n").map((t) => t.trim()).filter(Boolean);
     const corrections = parseCorrections(fixes.value);
+    const keep = keepBox.value.split("\n").map((t) => t.trim()).filter(Boolean);
     const unreadable = fixes.value.split("\n").filter((line) => line.trim() && !/=>|→/.test(line));
     if (unreadable.length) return void (status.textContent = `Write each fix as "wrong => right" (check: ${unreadable[0].trim()})`);
     try {
-      const result = await api(`/vocabulary/${enc(language.lang)}`, { method: "PUT", body: { terms, corrections } });
+      const result = await api(`/vocabulary/${enc(language.lang)}`, { method: "PUT", body: { terms, corrections, keep } });
       status.textContent = result.message;
       setTimeout(reload, 1500);
     } catch (error) {
@@ -516,6 +519,8 @@ function vocabularyCard(language, reload) {
     el("label", { className: "field" }, el("span", {}, "Words Transcribe should listen for"), box),
     el("label", { className: "field" }, el("span", {}, "Always fix in the subtitles (wrong => right)"), fixes,
       el("small", {}, "Applied after Transcribe, before translating - guaranteed. For words it still mishears.")),
+    el("label", { className: "field" }, el("span", {}, "Never translate (names, places)"), keepBox,
+      el("small", {}, "Kept exactly as written in every subtitle language - e.g. Tomaseca, not \"Dry Tom\".")),
     el("div", { className: "row-input" }, el("button", { className: "btn ghost", onclick: save }, "Save"), status),
   );
 }

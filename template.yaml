@@ -723,9 +723,11 @@ Resources:
               Effect: Allow
               Action: translate:TranslateText
               Resource: "*"
-            - Sid: AddSubtitleLanguage
+            - Sid: AddSubtitleLanguageAndReadNeverTranslate
               Effect: Allow
-              Action: dynamodb:UpdateItem
+              Action:
+                - dynamodb:UpdateItem
+                - dynamodb:GetItem          # names educators marked "never translate" (PK VOCAB)
               Resource: !GetAtt AppTable.Arn
 
   # ===========================================================================
