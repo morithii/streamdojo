@@ -14,6 +14,7 @@ Educators only. Nothing is shown to learners until an educator publishes it.
 import json
 import os
 import re
+import unicodedata
 from datetime import datetime, timezone
 
 import boto3
@@ -182,6 +183,41 @@ def save_reflection_questions(video_id, questions, user_id):
     return response(200, {"message": "Saved", "reflectionQuestions": [q.strip() for q in questions]})
 
 
+def title_key(title):
+    """The form two titles are compared in: case, accents, punctuation and spacing don't count.
+    "Catching Babies (Colombia)" == "catching babies - colombia" == "Catching Babies Colombia".
+    The same function is in src/videos, src/educator and scripts/reserve_titles.py - keep them identical."""
+    text = unicodedata.normalize("NFKD", str(title))
+    text = "".join(ch for ch in text if not unicodedata.combining(ch)).lower()
+    return " ".join(re.sub(r"[\W_]+", " ", text).split())
+
+
+def release_title(title, video_id):
+    """Free a title held by this lesson (rejected or renamed). Older lessons may hold none: that's fine."""
+    if not title:
+        return
+    try:
+        table(TABLE_NAME).delete_item(Key={"PK": f"TITLE#{title_key(title)}", "SK": "TITLE"},
+                                      ConditionExpression="videoId = :v", ExpressionAttributeValues={":v": video_id})
+    except ClientError as error:
+        if error.response["Error"]["Code"] != "ConditionalCheckFailedException":
+            raise
+
+
+def reserve_title(title, video_id):
+    """Claim a title for this lesson. Returns False if another lesson already has it."""
+    try:
+        table(TABLE_NAME).put_item(Item={"PK": f"TITLE#{title_key(title)}", "SK": "TITLE", "videoId": video_id,
+                                         "title": title, "reservedAt": now()},
+                                   ConditionExpression="attribute_not_exists(PK) OR videoId = :v",
+                                   ExpressionAttributeValues={":v": video_id})
+        return True
+    except ClientError as error:
+        if error.response["Error"]["Code"] != "ConditionalCheckFailedException":
+            raise
+        return False
+
+
 def rename_lesson(video_id, body, user_id):
     if "reflectionQuestions" in body and "title" not in body and "position" not in body:
         return save_reflection_questions(video_id, body["reflectionQuestions"], user_id)
@@ -204,6 +240,12 @@ def rename_lesson(video_id, body, user_id):
     lesson = table(TABLE_NAME).get_item(Key=lesson_key).get("Item")
     if not lesson:
         return response(404, {"message": "Lesson not found"})
+    old_title = lesson.get("title") or ""
+    if title_key(title) != title_key(old_title):   # a real change (not just capitals): the new title must be free
+        if not reserve_title(title, video_id):
+            return response(409, {"code": "TITLE_TAKEN",
+                                  "message": f"Another lesson is already called “{title}” - choose a different title."})
+        release_title(old_title, video_id)
     table(TABLE_NAME).update_item(Key=lesson_key, UpdateExpression="SET title = :t, editedBy = :u, editedAt = :at",
                                   ExpressionAttributeValues={":t": title, ":u": user_id, ":at": now()})
     if lesson.get("topicId"):                   # the topic's lesson list keeps a copy of the title too
@@ -331,6 +373,7 @@ def reject(video_id, body, user_id):
         if error.response["Error"]["Code"] != "ConditionalCheckFailedException":
             raise
         return response(409, {"message": "Only a draft waiting for review can be rejected"})
+    release_title(lesson.get("title"), video_id)   # the creator may upload a fixed version with the same title
     announce("LessonRejected", {"videoId": video_id, "title": lesson.get("title"), "reason": reason,
                                 "creatorSub": lesson.get("creatorSub"), "educatorSub": user_id})
     return response(200, {"message": "Rejected", "videoId": video_id})

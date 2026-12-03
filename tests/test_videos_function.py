@@ -25,6 +25,23 @@ class FakeTable:
         return {"Items": self.items}
 
 
+class FakeDdb:
+    """The low-level client's transact_write_items: all-or-nothing, with attribute_not_exists(PK) checks."""
+    def __init__(self, existing=()):
+        from boto3.dynamodb.types import TypeDeserializer
+        self.deserialize, self.items = TypeDeserializer().deserialize, {k: {} for k in existing}
+
+    def transact_write_items(self, TransactItems):
+        from botocore.exceptions import ClientError
+        puts = [{k: self.deserialize(v) for k, v in t["Put"]["Item"].items()} for t in TransactItems]
+        reasons = [{"Code": "ConditionalCheckFailed" if (p["PK"], p["SK"]) in self.items else "None"} for p in puts]
+        if any(r["Code"] != "None" for r in reasons):
+            raise ClientError({"Error": {"Code": "TransactionCanceledException"}, "CancellationReasons": reasons},
+                              "TransactWriteItems")
+        for p in puts:
+            self.items[(p["PK"], p["SK"])] = p
+
+
 class FakeS3:
     def generate_presigned_post(self, **kwargs):
         self.kwargs = kwargs
@@ -39,10 +56,14 @@ def event(groups, method="POST", body=None):
     }
 
 
-def setup(items=None):
+def setup(items=None, existing=()):
     videos = load()
-    videos._table, videos._s3 = FakeTable(items), FakeS3()
+    videos._table, videos._s3, videos._ddb = FakeTable(items), FakeS3(), FakeDdb(existing)
     return videos
+
+
+def written(videos, prefix):
+    return next(item for key, item in videos._ddb.items.items() if key[0].startswith(prefix))
 
 
 GOOD = {"title": "CloudFront and private S3", "contentType": "video/mp4", "fileSizeBytes": 50_000_000}
@@ -52,7 +73,7 @@ def test_creator_gets_signed_upload_and_lesson_record():
     videos = setup()
     res = videos.handler(event("[creators, educators]", body=GOOD), None)
     assert res["statusCode"] == 201
-    item = videos._table.put[0]["Item"]
+    item = written(videos, "VIDEO#")
     assert item["processingStatus"] == "UPLOADING"
     assert item["captionStatus"] == "PENDING" and item["objectivesStatus"] == "PENDING"
     assert item["GSI2PK"] == "CREATOR#creator-1"
@@ -67,7 +88,7 @@ def test_learner_cannot_upload():
     videos = setup()
     res = videos.handler(event("learners", body=GOOD), None)
     assert res["statusCode"] == 403
-    assert videos._table.put == []
+    assert videos._ddb.items == {}
 
 
 def test_rejects_bad_input():
@@ -98,7 +119,10 @@ def test_list_includes_progress_details_as_plain_json():
 # ---------------------------------------------------------------------------
 class FakeLessonTable:
     def __init__(self, item):
-        self.item, self.updates = item, []
+        self.item, self.updates, self.deleted = item, [], []
+
+    def delete_item(self, **kwargs):                 # releasing the title reservation
+        self.deleted.append(kwargs)
 
     def get_item(self, Key):
         return {"Item": dict(self.item)} if self.item else {}
@@ -186,3 +210,36 @@ def test_if_the_cleanup_event_fails_a_retry_resends_it():
 def test_unknown_video_is_404():
     videos = setup_delete(None)
     assert videos.handler(delete_event("[creators]"), None)["statusCode"] == 404
+
+
+# ---- titles are unique across StreamDojo ----
+
+def test_upload_reserves_its_title_in_the_same_transaction():
+    videos = setup()
+    assert videos.handler(event("creators", body=GOOD), None)["statusCode"] == 201
+    reservation = written(videos, "TITLE#")
+    assert reservation["PK"] == "TITLE#cloudfront and private s3"
+    assert reservation["videoId"] == written(videos, "VIDEO#")["videoId"]
+
+
+def test_a_title_already_in_use_is_refused_however_it_is_written():
+    videos = setup(existing=[("TITLE#cloudfront and private s3", "TITLE")])
+    for title in ("CloudFront and private S3", "cloudfront AND private s3!", "  CloudFront – and private   S3 "):
+        res = videos.handler(event("creators", body={**GOOD, "title": title}), None)
+        assert res["statusCode"] == 409 and json.loads(res["body"])["code"] == "TITLE_TAKEN"
+    assert not any(key[0].startswith("VIDEO#") for key in videos._ddb.items)      # nothing half-written
+
+
+def test_titles_compare_without_case_accents_or_punctuation():
+    videos = load()
+    assert videos.title_key("Catching Babies (Colombia)") == videos.title_key("catching babies - colombia")
+    assert videos.title_key("Partería en Colombia") == videos.title_key("parteria en colombia")
+    assert videos.title_key("Colombia v.9") != videos.title_key("Colombia v.10")
+
+
+def test_deleting_a_video_frees_its_title():
+    videos = setup_delete(finished_lesson())
+    videos.handler(delete_event("[creators]"), None)
+    (released,) = videos._table.deleted
+    assert released["Key"] == {"PK": "TITLE#oac explained", "SK": "TITLE"}
+    assert released["ExpressionAttributeValues"] == {":v": "v1"}                 # only if this lesson holds it

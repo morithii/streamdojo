@@ -404,6 +404,7 @@ Resources:
               Action:
                 - dynamodb:GetItem
                 - dynamodb:UpdateItem
+                - dynamodb:DeleteItem       # release the lesson's title reservation (TITLE#...)
               Resource: !GetAtt AppTable.Arn
             - Sid: AnnounceDeletion       # LessonDeleted starts the cleanup function
               Effect: Allow

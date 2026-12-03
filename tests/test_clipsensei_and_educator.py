@@ -15,12 +15,21 @@ def load(name):
     return module
 
 
+def conditional_failed():
+    from botocore.exceptions import ClientError
+    return ClientError({"Error": {"Code": "ConditionalCheckFailedException"}}, "PutItem")
+
+
 class FakeTable:
     """Just enough of a DynamoDB Table for these tests, keyed by (PK, SK)."""
     def __init__(self):
         self.items = {}
 
     def put_item(self, Item, **kwargs):
+        existing = self.items.get((Item["PK"], Item["SK"]))
+        if kwargs.get("ConditionExpression") == "attribute_not_exists(PK) OR videoId = :v" and existing \
+                and existing.get("videoId") != kwargs["ExpressionAttributeValues"][":v"]:
+            raise conditional_failed()
         self.items[(Item["PK"], Item["SK"])] = dict(Item)
 
     def get_item(self, Key):
@@ -46,7 +55,11 @@ class FakeTable:
     def query(self, **kwargs):
         return {"Items": [dict(i) for i in self.items.values()]}   # tests filter what they need
 
-    def delete_item(self, Key):
+    def delete_item(self, Key, **kwargs):
+        existing = self.items.get((Key["PK"], Key["SK"]))
+        if kwargs.get("ConditionExpression") == "videoId = :v" and \
+                (not existing or existing.get("videoId") != kwargs["ExpressionAttributeValues"][":v"]):
+            raise conditional_failed()                  # like DynamoDB: the condition fails on a missing item too
         self.items.pop((Key["PK"], Key["SK"]), None)
 
 
@@ -403,3 +416,29 @@ def test_educator_edits_reflection_questions_with_validation():
         assert res["statusCode"] == 400
     empty = edu.handler(educator_event("educators", "PUT", route, {"videoId": "v1"}, {"reflectionQuestions": []}), None)
     assert empty["statusCode"] == 200                                                # clearing them is allowed
+
+
+# ---- unique titles: renames and rejects ----
+
+def test_rename_to_a_title_another_lesson_has_is_refused():
+    edu, app, _ = setup_educator()
+    app.put_item(Item={"PK": "TITLE#taken title", "SK": "TITLE", "videoId": "other"})
+    res = edu.handler(educator_event("educators", "PUT", "/lessons/{videoId}", {"videoId": "v1"}, {"title": "Taken Title!"}), None)
+    assert res["statusCode"] == 409 and json.loads(res["body"])["code"] == "TITLE_TAKEN"
+    assert app.items[("VIDEO#v1", "META")]["title"] == "OAC"
+
+
+def test_rename_moves_the_reservation_and_a_capitals_only_change_is_fine():
+    edu, app, _ = setup_educator()
+    app.put_item(Item={"PK": "TITLE#oac", "SK": "TITLE", "videoId": "v1"})
+    route = "/lessons/{videoId}"
+    assert edu.handler(educator_event("educators", "PUT", route, {"videoId": "v1"}, {"title": "OAC Explained"}), None)["statusCode"] == 200
+    assert ("TITLE#oac", "TITLE") not in app.items and app.items[("TITLE#oac explained", "TITLE")]["videoId"] == "v1"
+    assert edu.handler(educator_event("educators", "PUT", route, {"videoId": "v1"}, {"title": "oac explained"}), None)["statusCode"] == 200
+
+
+def test_rejecting_a_draft_frees_its_title_for_a_fixed_reupload():
+    edu, app, _ = setup_educator()
+    app.put_item(Item={"PK": "TITLE#oac", "SK": "TITLE", "videoId": "v1"})
+    edu.handler(educator_event("educators", "POST", "/lessons/{videoId}/reject", {"videoId": "v1"}, {"reason": "Audio too quiet"}), None)
+    assert ("TITLE#oac", "TITLE") not in app.items

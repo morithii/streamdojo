@@ -8,12 +8,16 @@ file type written into the signed policy.
 """
 import json
 import os
+import re
+import unicodedata
 import uuid
 from datetime import datetime, timezone
 
 import boto3
 from boto3.dynamodb.conditions import Key
+from boto3.dynamodb.types import TypeSerializer
 from botocore.config import Config
+from botocore.exceptions import ClientError
 
 TABLE_NAME = os.environ.get("TABLE_NAME", "")
 UPLOAD_BUCKET = os.environ.get("UPLOAD_BUCKET", "")
@@ -28,6 +32,7 @@ CONTENT_TYPES = {"video/mp4": "mp4", "video/quicktime": "mov"}
 _table = None
 _s3 = None
 _events = None
+_ddb = None
 BUSY_MINUTES = 60                         # a video still in the pipeline after this long has stalled: deletable
 
 
@@ -36,6 +41,35 @@ def table():
     if _table is None:
         _table = boto3.resource("dynamodb").Table(TABLE_NAME)
     return _table
+
+
+def ddb():
+    """Low-level DynamoDB client, for the transaction that writes a lesson and its title together."""
+    global _ddb
+    if _ddb is None:
+        _ddb = boto3.client("dynamodb")
+    return _ddb
+
+
+def typed(item):
+    serializer = TypeSerializer()
+    return {name: serializer.serialize(value) for name, value in item.items()}
+
+
+def title_key(title):
+    """The form two titles are compared in: case, accents, punctuation and spacing don't count.
+    "Catching Babies (Colombia)" == "catching babies - colombia" == "Catching Babies Colombia".
+    The same function is in src/videos, src/educator and scripts/reserve_titles.py - keep them identical."""
+    text = unicodedata.normalize("NFKD", str(title))
+    text = "".join(ch for ch in text if not unicodedata.combining(ch)).lower()
+    return " ".join(re.sub(r"[\W_]+", " ", text).split())
+
+
+def title_taken(error):
+    """True if the transaction failed because the title reservation (the 2nd write) already exists."""
+    reasons = error.response.get("CancellationReasons") or []
+    return (error.response["Error"]["Code"] == "TransactionCanceledException"
+            and len(reasons) > 1 and reasons[1].get("Code") == "ConditionalCheckFailed")
 
 
 def s3():
@@ -90,26 +124,38 @@ def create_video(user_id, body):
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     key = f"raw/{video_id}.{CONTENT_TYPES[values['contentType']]}"
 
-    # Create the lesson record first (follows docs/data-model.md)
-    table().put_item(
-        Item={
-            "PK": f"VIDEO#{video_id}",
-            "SK": "META",
-            "videoId": video_id,
-            "title": values["title"],
-            "creatorSub": user_id,
-            "createdAt": now,
-            "rawKey": key,
-            "contentType": values["contentType"],
-            "fileSizeBytes": values["fileSizeBytes"],
-            "processingStatus": "UPLOADING",
-            "captionStatus": "PENDING",
-            "objectivesStatus": "PENDING",
-            "GSI2PK": f"CREATOR#{user_id}",
-            "GSI2SK": now,
-        },
-        ConditionExpression="attribute_not_exists(PK)",   # never overwrite an existing lesson
-    )
+    # Create the lesson record AND reserve its title in one transaction: both happen or neither does,
+    # so two uploads with the same title at the same moment can't both get through
+    lesson = {
+        "PK": f"VIDEO#{video_id}",
+        "SK": "META",
+        "videoId": video_id,
+        "title": values["title"],
+        "creatorSub": user_id,
+        "createdAt": now,
+        "rawKey": key,
+        "contentType": values["contentType"],
+        "fileSizeBytes": values["fileSizeBytes"],
+        "processingStatus": "UPLOADING",
+        "captionStatus": "PENDING",
+        "objectivesStatus": "PENDING",
+        "GSI2PK": f"CREATOR#{user_id}",
+        "GSI2SK": now,
+    }
+    reservation = {"PK": f"TITLE#{title_key(values['title'])}", "SK": "TITLE", "videoId": video_id,
+                   "title": values["title"], "reservedAt": now}
+    try:
+        ddb().transact_write_items(TransactItems=[
+            {"Put": {"TableName": TABLE_NAME, "Item": typed(lesson),
+                     "ConditionExpression": "attribute_not_exists(PK)"}},       # never overwrite an existing lesson
+            {"Put": {"TableName": TABLE_NAME, "Item": typed(reservation),
+                     "ConditionExpression": "attribute_not_exists(PK)"}},       # the title isn't used by another lesson
+        ])
+    except ClientError as error:
+        if title_taken(error):
+            return response(409, {"code": "TITLE_TAKEN",
+                                  "message": f"A lesson called “{values['title']}” already exists - choose a different title."})
+        raise
 
     # Signed upload form: S3 rejects anything bigger than 2 GB or of another type
     upload = s3().generate_presigned_post(
@@ -174,6 +220,18 @@ def events():
     return _events
 
 
+def release_title(title, video_id):
+    """Free a title - only if this lesson holds it (an older lesson may never have reserved one)."""
+    if not title:
+        return
+    try:
+        table().delete_item(Key={"PK": f"TITLE#{title_key(title)}", "SK": "TITLE"},
+                            ConditionExpression="videoId = :v", ExpressionAttributeValues={":v": video_id})
+    except ClientError as error:
+        if error.response["Error"]["Code"] != "ConditionalCheckFailedException":
+            raise
+
+
 def delete_video(user_id, groups, video_id, body):
     key = {"PK": f"VIDEO#{video_id}", "SK": "META"}
     item = table().get_item(Key=key).get("Item")
@@ -202,6 +260,7 @@ def delete_video(user_id, groups, video_id, body):
             if "ConditionalCheckFailed" not in type(error).__name__ + str(error):
                 raise                              # someone else deleting it at the same moment is fine
 
+    release_title(item.get("title"), video_id)     # the title can be used again, e.g. for a fixed re-upload
     detail = {"videoId": video_id, "title": item.get("title"), "creatorSub": item.get("creatorSub"),
               "topicId": item.get("topicId"), "deletedBy": item.get("deletedBy", user_id),
               "byEducator": not is_owner, "reason": reason}
