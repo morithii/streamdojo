@@ -11,7 +11,7 @@ import { el, sensei } from "./dom.js";
 import { api } from "./api.js";
 import { deleteControl } from "./remove.js";
 import { checkVideo, firstVideo, formatBytes, titleFromFilename, videoType } from "./upload-file.js";
-import { LANGUAGES, guessLanguage, isLanguageCode, languageName } from "./languages.js";
+import { LANGUAGES as ALL_LANGUAGES, guessLanguage, isLanguageCode, languageName } from "./languages.js";
 let pollTimer = null;
 
 // ---------------------------------------------------------------------------
@@ -268,9 +268,9 @@ function subtitlePicker() {
   const languageSelect = (value) => {
     const select = el("select", { ariaLabel: "Subtitle language" },
       el("option", { value: "" }, "Choose language…"),
-      ...LANGUAGES.map(([code, name]) => el("option", { value: code, selected: code === value }, `${name} (${code})`)),
+      ...ALL_LANGUAGES.map(([code, name]) => el("option", { value: code, selected: code === value }, `${name} (${code})`)),
       el("option", { value: "other" }, "Other – type a code"));
-    if (value && !LANGUAGES.some(([code]) => code === value)) {
+    if (value && !ALL_LANGUAGES.some(([code]) => code === value)) {
       select.append(el("option", { value, selected: true }, `${languageName(value)} (${value})`));
     }
     return select;
