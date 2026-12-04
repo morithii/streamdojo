@@ -279,6 +279,83 @@ function teacherNotesPanel(lesson, seek, videoId) {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Lesson plan: ClipSensei's ready-to-teach session (starter, watch, discuss, close) - educators only
+// ---------------------------------------------------------------------------
+const lines = (value) => value.split("\n").map((line) => line.trim()).filter(Boolean);
+
+function lessonPlanPanel(lesson, videoId) {
+  const plan = lesson.lessonPlan || { overview: "", steps: [], glossary: [], adaptations: [] };
+  const overview = el("textarea", { rows: 2, maxLength: 600, value: plan.overview || "", ariaLabel: "Overview" });
+  const steps = el("ol", { className: "plan-steps" });
+  const glossary = el("ul", { className: "plan-glossary" });
+  const tips = el("textarea", { rows: 3, value: (plan.adaptations || []).join("\n"), ariaLabel: "Tips",
+                                placeholder: "One tip per line, e.g. Younger pupils (KS1): watch once with subtitles off first." });
+  const total = el("strong", {});
+  const status = el("span", { className: "status", role: "status" });
+  const updateTotal = () => {
+    const sum = [...steps.children].reduce((n, row) => n + (Number(row.read().minutes) || 0), 0);
+    total.textContent = `${sum} minutes`;
+  };
+
+  const stepRow = (s = {}) => {
+    const title = el("input", { value: s.title || "", maxLength: 120, placeholder: "Step, e.g. What does a marine biologist do?", ariaLabel: "Step title" });
+    const minutes = el("input", { type: "number", min: 1, max: 60, value: s.minutes || 5, className: "short", ariaLabel: "Minutes",
+                                  oninput: updateTotal });
+    const activity = el("textarea", { rows: 2, maxLength: 1500, value: s.activity || "", ariaLabel: "Activity",
+                                      placeholder: "What you and the learners do" });
+    const questions = el("textarea", { rows: 3, value: (s.questions || []).join("\n"), ariaLabel: "Questions",
+                                       placeholder: "Questions for this step, one per line (optional)" });
+    const row = el("li", {},
+      el("div", { className: "row-input" }, title, minutes, el("span", { className: "meta" }, "min"),
+        el("button", { type: "button", className: "btn ghost small", title: "Remove this step",
+                       onclick: () => { row.remove(); updateTotal(); } }, "✕")),
+      activity, questions);
+    row.read = () => ({ title: title.value.trim(), minutes: Number(minutes.value), activity: activity.value.trim(),
+                        questions: lines(questions.value) });
+    return row;
+  };
+  const wordRow = (g = {}) => {
+    const term = el("input", { value: g.term || "", maxLength: 80, placeholder: "Word, e.g. marine biologist", ariaLabel: "Word" });
+    const meaning = el("input", { value: g.meaning || "", maxLength: 300, placeholder: "What it means, for a child", ariaLabel: "Meaning" });
+    const row = el("li", {}, term, meaning,
+      el("button", { type: "button", className: "btn ghost small", title: "Remove this word", onclick: () => row.remove() }, "✕"));
+    row.read = () => ({ term: term.value.trim(), meaning: meaning.value.trim() });
+    return row;
+  };
+  steps.append(...(plan.steps || []).map(stepRow));
+  glossary.append(...(plan.glossary || []).map(wordRow));
+  updateTotal();
+
+  const save = async () => {
+    status.textContent = "Saving…";
+    try {
+      const saved = await api(`/lessons/${enc(videoId)}`, { method: "PUT", body: { lessonPlan: {
+        overview: overview.value.trim(), steps: [...steps.children].map((row) => row.read()),
+        glossary: [...glossary.children].map((row) => row.read()), adaptations: lines(tips.value) } } });
+      status.textContent = `Saved - ${saved.lessonPlan.totalMinutes} minutes.`;
+    } catch (error) {
+      status.textContent = error.message;
+    }
+  };
+
+  return el("section", { className: "lesson-plan" },
+    el("h2", {}, "Lesson plan"),
+    el("p", { className: "meta" }, lesson.lessonPlan
+      ? "Drafted by ClipSensei around the objectives below - a starter, the film with focus questions, a discussion and a close. Edit it to fit your class. Only educators see it."
+      : "ClipSensei drafts a lesson plan the next time this lesson is drafted or redrafted. You can also write one here."),
+    el("label", { className: "field" }, el("span", {}, "Overview"), overview),
+    el("h3", {}, "Steps - ", total),
+    steps,
+    el("button", { type: "button", className: "btn ghost small", onclick: () => { steps.append(stepRow()); updateTotal(); } }, "+ Add a step"),
+    el("h3", {}, "Glossary"),
+    glossary,
+    el("button", { type: "button", className: "btn ghost small", onclick: () => glossary.append(wordRow()) }, "+ Add a word"),
+    el("label", { className: "field" }, el("span", {}, "Tips for different classes"), tips),
+    el("div", { className: "row-input" }, el("button", { className: "btn ghost", onclick: save }, "Save lesson plan"), status),
+  );
+}
+
 // Open "what do you think?" questions shown under the video - never marked, never scored
 function reflectionEditor(lesson, videoId) {
   const MAX = 3;
@@ -706,6 +783,7 @@ export async function renderReview(app, videoId) {
       watch,
       subtitleEditor(lesson, videoId, player, reload),
       teacherNotesPanel(lesson, seek, videoId),
+      lessonPlanPanel(lesson, videoId),
       sensei(isDraft
         ? "I drafted these from the transcript. Check each key idea is a different idea - that's what makes the marking fair."
         : "These are live. Edits apply to the next attempt; learners' schedules are kept."),

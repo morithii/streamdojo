@@ -814,7 +814,7 @@ Resources:
       FunctionName: !Sub streamdojo-${Environment}-generate-objectives
       CodeUri: src/generate_objectives/
       Handler: app.handler
-      Timeout: 300                          # two LLM calls (draft + safety scan, plus a retry) on a long transcript
+      Timeout: 600                          # up to five LLM calls: draft (+ retry), safety scan, line check, lesson plan
       MemorySize: 512
       Environment:
         Variables:

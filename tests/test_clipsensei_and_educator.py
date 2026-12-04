@@ -500,7 +500,7 @@ def test_the_safety_scan_is_a_second_focused_call_and_its_moments_lead():
     gen, app, _ = setup_generator(draft, scan)
     result = gen.handler({"videoId": "v1"}, None)
     calls = gen._clients["bedrock-runtime"].calls
-    assert len(calls) == 2 and calls[1]["toolConfig"]["toolChoice"] == {"tool": {"name": "save_sensitive_moments"}}
+    assert calls[1]["toolConfig"]["toolChoice"] == {"tool": {"name": "save_sensitive_moments"}}
     assert calls[1]["inferenceConfig"]["temperature"] == 0
     moments = app.items[("VIDEO#v1", "META")]["teacherNotes"]["sensitiveMoments"]
     assert [(m["timestamp"], m["topic"]) for m in moments] == [("03:28", "Alcohol"), ("04:52", "violence"), ("06:03", "Spiritual beliefs")]
@@ -569,7 +569,8 @@ def test_imported_subtitles_are_not_sense_checked():
     gen._clients["s3"] = PaulaS3()
     app.items[("VIDEO#v1", "META")].update(importedSubtitles=["gl"])
     gen.handler({"videoId": "v1"}, None)
-    assert len(gen._clients["bedrock-runtime"].calls) == 2 and "linesToCheck" not in app.items[("VIDEO#v1", "META")]
+    tools = [c["toolConfig"]["toolChoice"]["tool"]["name"] for c in gen._clients["bedrock-runtime"].calls]
+    assert "save_lines_to_check" not in tools and "linesToCheck" not in app.items[("VIDEO#v1", "META")]
 
 
 def test_checked_lines_drop_off_the_list():
@@ -587,3 +588,68 @@ def test_the_line_check_never_turns_another_language_into_the_transcript_languag
     m = load("generate_objectives")
     prompt = m.CHECK_PROMPT.format(language="Spanish", limit=25)
     assert "never \"correct\" it into Spanish" in prompt and "re-transcribe it in that language" in prompt
+
+
+# ---- Step 7a: a lesson plan in Lyfta's shape ----
+
+PLAN = {"overview": "Learners meet Paula and think about why seabirds matter.",
+        "steps": [{"title": "What does a marine biologist do?", "minutes": 3, "activity": "Think-pair-share.", "questions": ["What might they study?"]},
+                  {"title": "Meet Paula", "minutes": 14, "activity": "Watch the film.", "questions": ["(02:55) Why do the birds travel so far?", " "]},
+                  {"title": "", "minutes": 5, "activity": "No title: dropped"},
+                  {"title": "See you again soon", "minutes": 2, "activity": "Recap.", "questions": []}],
+        "glossary": [{"term": "marine biologist", "meaning": "a scientist who studies life in the sea"}, {"term": "x"}],
+        "adaptations": ["KS1: watch with subtitles off first."]}
+
+
+def test_clipsensei_drafts_a_lesson_plan_around_its_objectives():
+    gen, app, _ = setup_generator({**GOOD, "transcriptUsable": True}, {"sensitiveMoments": []}, PLAN)
+    result = gen.handler({"videoId": "v1"}, None)
+    call = gen._clients["bedrock-runtime"].calls[-1]
+    assert call["toolConfig"]["toolChoice"] == {"tool": {"name": "save_lesson_plan"}}
+    assert "20-minute session" in call["system"][0]["text"]                       # a short film: Lyfta Time
+    assert "<objectives>" in call["messages"][0]["content"][0]["text"]
+    plan = app.items[("VIDEO#v1", "META")]["lessonPlan"]
+    assert [s["title"] for s in plan["steps"]] == ["What does a marine biologist do?", "Meet Paula", "See you again soon"]
+    assert plan["totalMinutes"] == 19 and plan["steps"][1]["questions"] == ["(02:55) Why do the birds travel so far?"]
+    assert plan["glossary"] == [{"term": "marine biologist", "meaning": "a scientist who studies life in the sea"}]
+    assert result["inputTokens"] == 3000                                          # draft + scan + plan
+
+
+def test_a_failed_plan_never_stops_the_lesson_and_unusable_lessons_get_none():
+    gen, app, _ = setup_generator({**GOOD, "transcriptUsable": True}, {"sensitiveMoments": []})   # plan call raises
+    gen.handler({"videoId": "v1"}, None)
+    lesson = app.items[("VIDEO#v1", "META")]
+    assert lesson["objectivesStatus"] == "DRAFT_READY" and "lessonPlan" not in lesson
+    gen, _, _ = setup_generator(UNUSABLE)
+    gen.handler({"videoId": "v1"}, None)
+    assert len(gen._clients["bedrock-runtime"].calls) == 1
+
+
+def test_session_length_follows_the_film():
+    gen = load("generate_objectives")
+    assert gen.plan_minutes(5) == 20 and gen.plan_minutes(18) == 28 and gen.plan_minutes(90) == 60
+
+
+def test_educator_edits_the_lesson_plan_and_the_total_follows_the_steps():
+    edu, app, _ = setup_educator()
+    route = "/lessons/{videoId}"
+    plan = {"overview": "Meet Paula.", "adaptations": ["KS1: subtitles off first.", " "],
+            "steps": [{"title": "Starter", "minutes": 4, "activity": "Ask.", "questions": ["Why?"]},
+                      {"title": "", "minutes": 5, "activity": "", "questions": []},          # empty: dropped
+                      {"title": "Watch", "minutes": 16, "activity": "Watch the film.", "questions": []}],
+            "glossary": [{"term": "pardela", "meaning": "a shearwater, a seabird"}, {"term": "", "meaning": ""}]}
+    res = edu.handler(educator_event("educators", "PUT", route, {"videoId": "v1"}, {"lessonPlan": plan}), None)
+    assert res["statusCode"] == 200
+    saved = app.items[("VIDEO#v1", "META")]["lessonPlan"]
+    assert saved["totalMinutes"] == 20 and len(saved["steps"]) == 2 and saved["adaptations"] == ["KS1: subtitles off first."]
+    assert app.items[("VIDEO#v1", "META")]["title"] == "OAC"                              # nothing else touched
+    body = json.loads(edu.handler(educator_event("educators", "GET", "/lessons/{videoId}/objectives", {"videoId": "v1"}), None)["body"])
+    assert body["lessonPlan"]["glossary"][0]["term"] == "pardela"
+    for bad in ({"steps": [{"title": "Starter", "minutes": 0}]}, {"steps": [{"title": "Starter", "minutes": "5"}]},
+                {"glossary": [{"term": "pardela", "meaning": ""}]}, {"steps": [{"title": "x", "minutes": 1}] * 9}, "plan"):
+        assert edu.handler(educator_event("educators", "PUT", route, {"videoId": "v1"}, {"lessonPlan": bad}), None)["statusCode"] == 400
+
+
+def test_learners_never_get_the_lesson_plan():
+    src = open("src/catalogue/app.py").read()
+    assert "lessonPlan" not in src

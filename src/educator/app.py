@@ -152,6 +152,7 @@ def get_objectives(video_id):
                           # teacher (educators only - never sent to learners) and unmarked reflection questions
                           "draftWarning": lesson.get("draftWarning"), "teacherNotes": lesson.get("teacherNotes"),
                           "about": lesson.get("about") or "",                   # the creator's background for ClipSensei
+                          "lessonPlan": lesson.get("lessonPlan"),               # ClipSensei's plan (educators only)
                           "reflectionQuestions": lesson.get("reflectionQuestions") or [],
                           "hlsUrl": media("hlsPath"), "thumbnailUrl": media("thumbnailPath"),
                           "durationMs": lesson.get("durationMs"), "subtitles": subtitles,
@@ -271,6 +272,46 @@ def clean_teacher_notes(notes):
     return {"suggestedAge": age, "context": context, "sensitiveMoments": cleaned}, None
 
 
+def clean_lesson_plan(plan):
+    """(plan, error) - the lesson plan as an educator edited it. Empty steps and glossary rows are dropped;
+    the total is always the sum of the steps."""
+    if not isinstance(plan, dict):
+        return None, "lessonPlan must be an object"
+    steps, glossary, adaptations = plan.get("steps") or [], plan.get("glossary") or [], plan.get("adaptations") or []
+    if not all(isinstance(x, list) for x in (steps, glossary, adaptations)) or len(steps) > 8 or len(glossary) > 12 or len(adaptations) > 5:
+        return None, "a lesson plan has up to 8 steps, 12 glossary words and 5 tips"
+    overview = str(plan.get("overview") or "").strip()
+    if len(overview) > 600:
+        return None, "the overview is at most 600 characters"
+    clean_steps = []
+    for step in steps:
+        step = step if isinstance(step, dict) else {}
+        title, activity = str(step.get("title") or "").strip(), str(step.get("activity") or "").strip()
+        questions = [str(q).strip() for q in step.get("questions") or [] if str(q).strip()]
+        if not (title or activity or questions):
+            continue                                 # an empty step the educator added and never filled in
+        minutes = step.get("minutes")
+        if not title or len(title) > 120 or len(activity) > 1500 or len(questions) > 6 or any(len(q) > 300 for q in questions):
+            return None, "each step needs a title (up to 120 characters), an activity up to 1500 and up to 6 questions"
+        if not isinstance(minutes, int) or isinstance(minutes, bool) or not 1 <= minutes <= 60:
+            return None, f'"{title}" needs a time of 1 to 60 minutes'
+        clean_steps.append({"title": title, "minutes": minutes, "activity": activity, "questions": questions})
+    clean_glossary = []
+    for row in glossary:
+        row = row if isinstance(row, dict) else {}
+        term, meaning = str(row.get("term") or "").strip(), str(row.get("meaning") or "").strip()
+        if not (term or meaning):
+            continue
+        if not term or not meaning or len(term) > 80 or len(meaning) > 300:
+            return None, "each glossary word needs a meaning (word up to 80 characters, meaning up to 300)"
+        clean_glossary.append({"term": term, "meaning": meaning})
+    tips = [str(a).strip() for a in adaptations if str(a).strip()]
+    if any(len(a) > 300 for a in tips):
+        return None, "each tip is at most 300 characters"
+    return {"overview": overview, "steps": clean_steps, "totalMinutes": sum(s["minutes"] for s in clean_steps),
+            "glossary": clean_glossary, "adaptations": tips}, None
+
+
 def save_lesson_extras(video_id, body, user_id):
     """Teacher notes and "About this film": educator-only extras, saved without touching anything else."""
     parts, values = [], {":u": user_id, ":at": now()}
@@ -286,13 +327,20 @@ def save_lesson_extras(video_id, body, user_id):
             return response(400, {"message": f"About this film is at most {MAX_ABOUT} characters"})
         parts.append("about = :about")
         values[":about"] = about
+    if "lessonPlan" in body:
+        plan, error = clean_lesson_plan(body["lessonPlan"])
+        if error:
+            return response(400, {"message": error})
+        parts.append("lessonPlan = :plan")
+        values[":plan"] = plan
     lesson_key = {"PK": f"VIDEO#{video_id}", "SK": "META"}
     if "Item" not in table(TABLE_NAME).get_item(Key=lesson_key):
         return response(404, {"message": "Lesson not found"})
     table(TABLE_NAME).update_item(Key=lesson_key, UpdateExpression="SET " + ", ".join(parts + ["editedBy = :u", "editedAt = :at"]),
                                   ExpressionAttributeValues=values)
     return response(200, {"message": "Saved", **{k: v for k, v in (("teacherNotes", values.get(":notes")),
-                                                                    ("about", values.get(":about"))) if v is not None}})
+                                                                    ("about", values.get(":about")),
+                                                                    ("lessonPlan", values.get(":plan"))) if v is not None}})
 
 
 def mark_lines_checked(video_id, lines):
@@ -309,7 +357,7 @@ def rename_lesson(video_id, body, user_id):
         return mark_lines_checked(video_id, body["checkedLines"])
     if "reflectionQuestions" in body and "title" not in body and "position" not in body:
         return save_reflection_questions(video_id, body["reflectionQuestions"], user_id)
-    if ("teacherNotes" in body or "about" in body) and "title" not in body and "position" not in body:
+    if ("teacherNotes" in body or "about" in body or "lessonPlan" in body) and "title" not in body and "position" not in body:
         return save_lesson_extras(video_id, body, user_id)
     if "position" in body:                          # place in the course curriculum: 1 = first lesson
         position = body["position"]
