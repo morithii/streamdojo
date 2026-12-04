@@ -641,7 +641,12 @@ a.btn { display: inline-block; text-decoration: none; margin-top: 1rem; }
 .plan-example textarea { font-family: inherit; }
 
 /* Live Dojo */
-.live { display: grid; gap: 1rem; }
+.live { display: grid; gap: 1rem; max-width: 980px; margin: 0 auto; padding: 1.5rem clamp(1rem, 4vw, 2rem) 3rem; }
+.live.host { max-width: 1200px; }
+.live .row-input { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
+.live-card form.row-input input { flex: 1; min-width: 16rem; padding: 0.7rem 0.9rem; font-size: 1rem; }
+.live-join .live-code-input { padding: 0.5rem 0.8rem; border-radius: var(--radius); }
+.live h1 { margin: 0; }
 .live-card { background: var(--panel); border-radius: var(--radius); padding: 1rem 1.2rem; display: grid; gap: 0.7rem; }
 .live-card textarea { width: 100%; }
 .live-join .live-code-input { font-size: 1.6rem; letter-spacing: 0.3em; text-transform: uppercase; max-width: 12rem; text-align: center; }
