@@ -313,6 +313,38 @@ def clean_lesson_plan(plan):
             "glossary": clean_glossary, "adaptations": tips}, None
 
 
+# ---- Lesson-plan library: example plans ClipSensei copies the STYLE of, and what the platform offers ----
+LIBRARY_KEY = {"PK": "PLANLIB", "SK": "LIBRARY"}
+MAX_EXAMPLES, MAX_EXAMPLE_CHARS, MAX_PLATFORM_CHARS = 3, 15000, 600
+
+
+def get_plan_library():
+    item = table(TABLE_NAME).get_item(Key=LIBRARY_KEY).get("Item") or {}
+    return response(200, {"examples": item.get("examples") or [], "platformActivities": item.get("platformActivities") or "",
+                          "limits": {"examples": MAX_EXAMPLES, "exampleChars": MAX_EXAMPLE_CHARS, "platformChars": MAX_PLATFORM_CHARS}})
+
+
+def save_plan_library(body, user_id):
+    examples, platform = body.get("examples") or [], str(body.get("platformActivities") or "").strip()
+    if not isinstance(examples, list) or len(examples) > MAX_EXAMPLES:
+        return response(400, {"message": f"Up to {MAX_EXAMPLES} example plans"})
+    if len(platform) > MAX_PLATFORM_CHARS:
+        return response(400, {"message": f"What your platform offers is at most {MAX_PLATFORM_CHARS} characters"})
+    cleaned = []
+    for example in examples:
+        example = example if isinstance(example, dict) else {}
+        title, text = str(example.get("title") or "").strip(), str(example.get("text") or "").strip()
+        if not (title or text):
+            continue
+        if not title or len(title) > 120 or not 50 <= len(text) <= MAX_EXAMPLE_CHARS:
+            return response(400, {"message": f"Each example needs a title (up to 120 characters) and the plan itself (50 to {MAX_EXAMPLE_CHARS} characters)"})
+        cleaned.append({"title": title, "text": text})
+    table(TABLE_NAME).put_item(Item={**LIBRARY_KEY, "examples": cleaned, "platformActivities": platform,
+                                     "editedBy": user_id, "editedAt": now()})
+    return response(200, {"message": "Saved - ClipSensei uses these for the next lesson plans it drafts.",
+                          "examples": cleaned, "platformActivities": platform})
+
+
 def save_lesson_extras(video_id, body, user_id):
     """Teacher notes and "About this film": educator-only extras, saved without touching anything else."""
     parts, values = [], {":u": user_id, ":at": now()}
@@ -879,6 +911,10 @@ def handler(event, context):
         return reprocess(params["videoId"], body, user_id)
     if route == "PUT /lessons/{videoId}/subtitles/{lang}":
         return save_subtitles(params["videoId"], params["lang"], body, user_id)
+    if route == "GET /plan-library":
+        return get_plan_library()
+    if route == "PUT /plan-library":
+        return save_plan_library(body, user_id)
     if route == "GET /vocabulary":
         return get_vocabulary()
     if route == "PUT /vocabulary/{lang}":

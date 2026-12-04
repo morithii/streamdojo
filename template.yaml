@@ -949,6 +949,18 @@ Resources:
             RestApiId: !Ref StreamDojoApi
             Path: /vocabulary
             Method: get
+        GetPlanLibrary:
+          Type: Api
+          Properties:
+            RestApiId: !Ref StreamDojoApi
+            Path: /plan-library
+            Method: get
+        SavePlanLibrary:
+          Type: Api
+          Properties:
+            RestApiId: !Ref StreamDojoApi
+            Path: /plan-library
+            Method: put
         SaveVocabulary:
           Type: Api
           Properties:
@@ -1080,6 +1092,7 @@ Resources:
                 - dynamodb:PutItem
                 - dynamodb:UpdateItem
                 - dynamodb:Query          # Step 20: has this learner now practised every idea?
+                - dynamodb:DeleteItem     # Live Dojo: replacing a session's question list
               Resource: !GetAtt AppTable.Arn
             - Sid: ReadAnswerKeysOnly       # read, never write
               Effect: Allow
@@ -1104,6 +1117,49 @@ Resources:
             RestApiId: !Ref StreamDojoApi
             Path: /learn/hint/{videoId}/{objectiveId}
             Method: get
+        # Live Dojo (step 12): questions during a live class, marked by the same ClipSensei code
+        LiveCreate:
+          Type: Api
+          Properties:
+            RestApiId: !Ref StreamDojoApi
+            Path: /live
+            Method: post
+        LiveView:
+          Type: Api
+          Properties:
+            RestApiId: !Ref StreamDojoApi
+            Path: /live/{code}
+            Method: get
+        LiveJoin:
+          Type: Api
+          Properties:
+            RestApiId: !Ref StreamDojoApi
+            Path: /live/{code}/join
+            Method: post
+        LiveDraft:
+          Type: Api
+          Properties:
+            RestApiId: !Ref StreamDojoApi
+            Path: /live/{code}/draft
+            Method: post
+        LiveQuestions:
+          Type: Api
+          Properties:
+            RestApiId: !Ref StreamDojoApi
+            Path: /live/{code}/questions
+            Method: put
+        LiveControl:
+          Type: Api
+          Properties:
+            RestApiId: !Ref StreamDojoApi
+            Path: /live/{code}/control
+            Method: post
+        LiveAnswer:
+          Type: Api
+          Properties:
+            RestApiId: !Ref StreamDojoApi
+            Path: /live/{code}/answer
+            Method: post
         # Grading (dojo exam + belts): same function, so the exam uses exactly the same ClipSensei marking
         GradingStatus:
           Type: Api

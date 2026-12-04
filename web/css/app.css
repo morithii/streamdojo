@@ -635,3 +635,41 @@ a.btn { display: inline-block; text-decoration: none; margin-top: 1rem; }
 .progress-fill { height: 100%; width: 0; background: var(--accent, #7aa7ff); transition: width 0.8s ease; }
 .progress-bar.bad .progress-fill { background: var(--bad, #e66); }
 .reprocess .check { display: flex; gap: 0.5rem; align-items: center; font-size: 0.92rem; }
+
+/* Lesson plan examples */
+.plan-example { display: grid; gap: 0.5rem; margin: 1rem 0; }
+.plan-example textarea { font-family: inherit; }
+
+/* Live Dojo */
+.live { display: grid; gap: 1rem; }
+.live-card { background: var(--panel); border-radius: var(--radius); padding: 1rem 1.2rem; display: grid; gap: 0.7rem; }
+.live-card textarea { width: 100%; }
+.live-join .live-code-input { font-size: 1.6rem; letter-spacing: 0.3em; text-transform: uppercase; max-width: 12rem; text-align: center; }
+.live-qhead { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+.live-timer { font-variant-numeric: tabular-nums; font-weight: 800; font-size: 1.2rem; }
+.live-timer.big { font-size: 2rem; }
+.live-timer.low { color: var(--miss); }
+.live-join-banner { display: flex; flex-wrap: wrap; gap: 2rem; align-items: end; background: var(--panel); border-radius: var(--radius); padding: 1rem 1.2rem; }
+.live-join-banner p { margin: 0; }
+.live-code { font-size: 3rem; font-weight: 900; letter-spacing: 0.2em; line-height: 1; }
+.live-players { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0; }
+.live-answered { font-size: 1.2rem; font-weight: 700; margin: 0; }
+.live-bars { list-style: none; padding: 0; display: grid; gap: 0.7rem; }
+.live-bars li { display: grid; gap: 0.2rem; }
+.live-answers { list-style: none; padding: 0; display: grid; gap: 0.6rem; }
+.live-answers p { margin: 0.2rem 0 0; }
+.live-asklist { padding-left: 1.2rem; display: grid; gap: 0.5rem; }
+.live-asklist li { display: flex; gap: 0.8rem; align-items: center; }
+.live-asklist li span { flex: 1; }
+.live-asklist li.current span { font-weight: 700; }
+.live-qlist { padding-left: 1.2rem; display: grid; gap: 1rem; }
+.live-qcard { display: grid; gap: 0.4rem; }
+.live-qcard .row-input textarea { flex: 1; }
+.live-board { padding-left: 1.4rem; margin: 0; display: grid; gap: 0.3rem; }
+.live-board li { display: flex; justify-content: space-between; max-width: 24rem; }
+.live-board li.me { font-weight: 800; }
+.live-points { font-weight: 700; margin: 0; }
+.live-wait { height: 4px; border-radius: 2px; background: linear-gradient(90deg, transparent, var(--accent, #7aa7ff), transparent);
+  background-size: 200% 100%; animation: live-wait 1.6s linear infinite; }
+@keyframes live-wait { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+.live .check { display: flex; gap: 0.5rem; align-items: center; }

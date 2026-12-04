@@ -653,3 +653,30 @@ def test_educator_edits_the_lesson_plan_and_the_total_follows_the_steps():
 def test_learners_never_get_the_lesson_plan():
     src = open("src/catalogue/app.py").read()
     assert "lessonPlan" not in src
+
+
+# ---- Step 7b: example plans and what the platform offers ----
+
+def test_educator_saves_example_plans_and_platform_activities():
+    edu, app, _ = setup_educator()
+    body = {"platformActivities": "360° spaces to explore.",
+            "examples": [{"title": "Lyfta Time: María", "text": "Provocation (3 min) ... " * 5}, {"title": "", "text": ""}]}
+    assert edu.handler(educator_event("educators", "PUT", "/plan-library", {}, body), None)["statusCode"] == 200
+    got = json.loads(edu.handler(educator_event("educators", "GET", "/plan-library", {}), None)["body"])
+    assert [e["title"] for e in got["examples"]] == ["Lyfta Time: María"] and got["platformActivities"] == "360° spaces to explore."
+    for bad in ({"examples": [{"title": "x", "text": "too short"}]}, {"examples": [{"title": "x", "text": "y" * 60}] * 4},
+                {"platformActivities": "x" * 601}):
+        assert edu.handler(educator_event("educators", "PUT", "/plan-library", {}, bad), None)["statusCode"] == 400
+    assert edu.handler(educator_event("learners", "GET", "/plan-library", {}), None)["statusCode"] == 403
+
+
+def test_the_plan_copies_the_examples_style_but_never_an_example_for_the_same_film():
+    gen, app, _ = setup_generator({**GOOD, "transcriptUsable": True}, {"sensitiveMoments": []}, PLAN)
+    app.items[("VIDEO#v1", "META")]["title"] = "Paula"
+    app.put_item(Item={"PK": "PLANLIB", "SK": "LIBRARY", "platformActivities": "360° spaces",
+                       "examples": [{"title": "María", "text": "MARIA PLAN"}, {"title": "paula ", "text": "PAULA PLAN"}]})
+    gen.handler({"videoId": "v1"}, None)
+    call = gen._clients["bedrock-runtime"].calls[-1]
+    text = call["messages"][0]["content"][0]["text"]
+    assert "<platform>\n360° spaces" in text and "MARIA PLAN" in text and "PAULA PLAN" not in text
+    assert "NEVER copy" in call["system"][0]["text"]

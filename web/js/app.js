@@ -15,7 +15,8 @@ import { el, formatDuration, sensei } from "./dom.js";
 import { lessonPlayer, stopPlayer } from "./player.js";
 import { runPractice } from "./practice.js";
 import { renderGrading } from "./grading.js";
-import { renderTeach, renderReview, renderInsights, renderVocabulary } from "./teach.js";
+import { renderTeach, renderReview, renderInsights, renderVocabulary, renderPlanLibrary } from "./teach.js";
+import { renderLive } from "./live.js";
 import { renderLeaderboard } from "./leaderboard.js";
 import { renderCreate } from "./create.js";
 import { renderHome, renderCourse, loadCourses, curriculum, progressBar, watchHref } from "./courses.js";
@@ -35,7 +36,7 @@ function renderAccount() {
     return;
   }
   const page = location.hash.split("/")[1] || "";
-  const section = page === "create" ? "create" : page === "teach" ? "teach" : "learn";
+  const section = page === "create" ? "create" : page === "teach" ? "teach" : page === "live" ? "live" : "learn";
   const link = (key, href, label) => el("a", {
     className: `btn ghost nav ${section === key ? "active" : ""}`, href,
     ariaCurrent: section === key ? "page" : null,
@@ -44,6 +45,7 @@ function renderAccount() {
     user.groups.includes("creators") ? link("create", "#/create", "Creator") : "",
     user.groups.includes("educators") ? link("teach", "#/teach", "Educator") : "",
     link("learn", "#/", "Learner"),
+    link("live", "#/live", "Live Dojo"),
     dojoChip(),
     bell(),
     el("button", { className: "btn ghost", onclick: signOut }, "Sign out"),
@@ -166,9 +168,11 @@ async function route() {
     if (page === "teach" && id === "review" && sub) return await renderReview(app, decodeURIComponent(sub));
     if (page === "teach" && id === "leaderboard") return await renderLeaderboard(app, sub && decodeURIComponent(sub));
     if (page === "teach" && id === "vocabulary") return await renderVocabulary(app);
+    if (page === "teach" && id === "plans") return await renderPlanLibrary(app);
     if (page === "teach" && id === "insights" && sub) return await renderInsights(app, decodeURIComponent(sub));
     if (page === "teach") return await renderTeach(app);
     if (page === "create") return await renderCreate(app, currentUser());
+    if (page === "live") return await renderLive(app, id && decodeURIComponent(id), sub && decodeURIComponent(sub));
     return await renderHome(app, reviewsBanner);
   } catch (error) {
     renderError(error);

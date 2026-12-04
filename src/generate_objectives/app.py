@@ -415,6 +415,11 @@ Also write:
 - glossary: up to 8 words or phrases from the film young learners may not know (jobs, places, specialist words,
   words in another language), each with a short child-friendly meaning.
 - adaptations: 1 to 3 short tips, e.g. "Younger pupils (KS1): watch once with subtitles off, then again with them on."
+If <platform> tags are given, they say what the teaching platform offers (for example 360-degree spaces to explore):
+build those activities into the steps where they fit naturally.
+If <example_plans> tags are given, they are real lesson plans this school likes, for OTHER films. Copy their style:
+tone, how instructions are worded, how short the close is, how many glossary words, how tips are written. NEVER copy
+their content, people, facts, quotes or questions - everything in your plan must come from this film.
 Write everything in British English. Save the plan with the save_lesson_plan tool."""
 
 PLAN_TOOL = {"toolSpec": {
@@ -463,15 +468,31 @@ def clean_lesson_plan(plan):
             "adaptations": [a for a in (text(a, 300) for a in plan.get("adaptations") or []) if a][:MAX_ADAPTATIONS]}
 
 
-def draft_lesson_plan(transcript, film_minutes, about, objectives):
+def plan_library(title=""):
+    """The educators' example plans and platform activities. An example for the SAME film is left out,
+    so ClipSensei never just copies the answer."""
+    item = table(TABLE_NAME).get_item(Key={"PK": "PLANLIB", "SK": "LIBRARY"}).get("Item") or {}
+    film = str(title or "").strip().lower()
+    examples = [e for e in item.get("examples") or [] if not film or str(e.get("title", "")).strip().lower() != film]
+    return examples[:3], str(item.get("platformActivities") or "").strip()[:600]
+
+
+def draft_lesson_plan(transcript, film_minutes, about, objectives, title=""):
     """(plan, usage) - a separate, focused call, given the objectives so the plan teaches what learners practise."""
     about = str(about or "").strip()[:MAX_ABOUT_CHARS]
+    try:
+        examples, platform = plan_library(title)
+    except Exception:                                # noqa: BLE001 - no library: draft without one
+        examples, platform = [], ""
+    library = (f"<platform>\n{platform}\n</platform>\n" if platform else "") + (
+        "<example_plans>\n" + "\n\n".join(f"=== {e['title']} ===\n{e['text'][:15000]}" for e in examples) + "\n</example_plans>\n"
+        if examples else "")
     chosen = [{"objective": o["objective"], "timestamp": o["timestamp"]} for o in objectives]
     response = client("bedrock-runtime").converse(
         modelId=MODEL_ID,
         system=[{"text": PLAN_PROMPT.format(total=plan_minutes(film_minutes))}],
         messages=[{"role": "user", "content": [{"text": (
-            (f"<about>\n{about}\n</about>\n" if about else "")
+            library + (f"<about>\n{about}\n</about>\n" if about else "")
             + f"<objectives>\n{json.dumps(chosen, ensure_ascii=False)}\n</objectives>\n"
             + f"<transcript>\n{transcript}\n</transcript>")}]}],
         toolConfig={"tools": [PLAN_TOOL], "toolChoice": {"tool": {"name": "save_lesson_plan"}}},
@@ -587,7 +608,8 @@ def handler(event, context):
             print(json.dumps({"level": "WARNING", "message": "lines-to-check failed", "videoId": video_id, "error": str(error)}))
     if objectives:                                   # the lesson plan, built around the objectives just drafted
         try:
-            plan, usage = draft_lesson_plan(transcript_text(clean), lesson_minutes(clean), lesson.get("about"), objectives)
+            plan, usage = draft_lesson_plan(transcript_text(clean), lesson_minutes(clean), lesson.get("about"), objectives,
+                                            lesson.get("title"))
             tokens_in += usage.get("inputTokens", 0)
             tokens_out += usage.get("outputTokens", 0)
             if plan:

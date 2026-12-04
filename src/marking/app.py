@@ -34,6 +34,7 @@ from boto3.dynamodb.conditions import Key
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # Lambda has this folder on the path; tests don't
 from grading import Grading  # noqa: E402 - the dojo exam lives next door and reuses this file's marking
+from live import Live  # noqa: E402 - Live Dojo too: live class questions, marked the same way
 
 TABLE_NAME = os.environ.get("TABLE_NAME", "")
 KEYS_TABLE_NAME = os.environ.get("KEYS_TABLE_NAME", "")
@@ -358,6 +359,32 @@ def handler(event, context):
         except json.JSONDecodeError:
             return response(400, {"message": "Body must be valid JSON"})
         return submit_attempt(user_id, display_name, body)
+    # Live Dojo (questions during a live class) - same marking, its own items: see live.py
+    if route == "POST /live" or route.startswith(("GET /live/", "POST /live/", "PUT /live/")):
+        try:
+            body = json.loads(event.get("body") or "{}") if event.get("body") else {}
+        except json.JSONDecodeError:
+            return response(400, {"message": "Body must be valid JSON"})
+        if not isinstance(body, dict):
+            return response(400, {"message": "Body must be a JSON object"})
+        live, code, now = Live(_ThisModule()), params.get("code", ""), utcnow()
+        host_routes = ("POST /live", "POST /live/{code}/draft", "PUT /live/{code}/questions", "POST /live/{code}/control")
+        if route in host_routes and "educators" not in groups:
+            return response(403, {"message": "Only instructors (educators) can run a Live Dojo"})
+        if route == "POST /live":
+            return live.create(user_id, display_name, body, now)
+        if route == "GET /live/{code}":
+            return live.view(code, user_id, now)
+        if route == "POST /live/{code}/join":
+            return live.join(code, user_id, display_name, now)
+        if route == "POST /live/{code}/answer":
+            return live.answer(code, user_id, display_name, body, now)
+        if route == "POST /live/{code}/draft":
+            return live.draft(code, user_id, body)
+        if route == "PUT /live/{code}/questions":
+            return live.save_questions(code, user_id, body)
+        if route == "POST /live/{code}/control":
+            return live.control(code, user_id, body, now)
     # Grading (the dojo exam) - same marking, its own rules: see grading.py
     if route.startswith(("GET /learn/grading/", "POST /learn/grading/")):
         exam, topic_id, now = Grading(_ThisModule()), params.get("topicId", ""), utcnow()

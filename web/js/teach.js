@@ -40,6 +40,8 @@ export async function renderTeach(app) {
           el("a", { className: "btn ghost", href: "#/teach/leaderboard" }, "🏆 Leaderboard"),
           " ",
           el("a", { className: "btn ghost", href: "#/teach/vocabulary" }, "📖 Vocabulary"),
+          " ",
+          el("a", { className: "btn ghost", href: "#/teach/plans" }, "📝 Lesson plan examples"),
         ),
         sensei(drafts.length
           ? `${drafts.length} lesson${drafts.length === 1 ? "" : "s"} waiting for your review. I drafted the questions - you have the final say.`
@@ -958,6 +960,49 @@ function vocabularyCard(language, reload) {
     el("label", { className: "field" }, el("span", {}, "Never translate (names, places)"), keepBox,
       el("small", {}, "Kept exactly as written in every subtitle language - e.g. Tomaseca, not \"Dry Tom\".")),
     el("div", { className: "row-input" }, el("button", { className: "btn ghost", onclick: save }, "Save"), status),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Lesson-plan examples: plans you like (for OTHER films) - ClipSensei copies their style, never their content
+// ---------------------------------------------------------------------------
+export async function renderPlanLibrary(app) {
+  const library = await api("/plan-library");
+  const { examples: max, exampleChars, platformChars } = library.limits;
+  const platform = el("textarea", { rows: 2, maxLength: platformChars, value: library.platformActivities,
+    placeholder: "e.g. Every film has 360° spaces learners can explore before or after watching." });
+  const cards = Array.from({ length: max }, (_, i) => {
+    const example = library.examples[i] || {};
+    const title = el("input", { value: example.title || "", maxLength: 120, ariaLabel: `Example ${i + 1} title`,
+                                placeholder: i === 0 ? "e.g. Lyfta Time: María, the partera" : "Optional" });
+    const text = el("textarea", { rows: 10, maxLength: exampleChars, value: example.text || "", ariaLabel: `Example ${i + 1} plan`,
+                                  placeholder: "Paste the whole plan: steps, timings, questions, teacher notes, glossary…" });
+    const card = el("section", { className: "plan-example" }, el("h3", {}, `Example ${i + 1}`), title, text);
+    card.read = () => ({ title: title.value.trim(), text: text.value.trim() });
+    return card;
+  });
+  const status = el("span", { className: "status", role: "status" });
+  const save = async () => {
+    status.textContent = "Saving…";
+    try {
+      const saved = await api("/plan-library", { method: "PUT",
+        body: { platformActivities: platform.value, examples: cards.map((c) => c.read()) } });
+      status.textContent = saved.message;
+    } catch (error) {
+      status.textContent = error.message;
+    }
+  };
+  app.replaceChildren(
+    el("section", { className: "teach" },
+      el("a", { className: "back", href: "#/teach" }, "← Educator dashboard"),
+      el("p", { className: "eyebrow" }, "Educator"),
+      el("h1", {}, "Lesson plan examples"),
+      sensei("Show me up to three plans you like, and I'll write every new lesson plan in the same style - how it's worded, how long each part is, how short the close is. I never copy their content: everything in a plan comes from its own film. An example with the same title as a lesson is skipped for that lesson."),
+      el("label", { className: "field" }, el("span", {}, "What your platform offers (built into every plan where it fits)"), platform),
+      ...cards,
+      el("div", { className: "row-input" }, el("button", { className: "btn", onclick: save }, "Save examples"), status),
+      el("p", { className: "meta" }, "New plans use these. To apply them to a draft, redraft it."),
+    ),
   );
 }
 
