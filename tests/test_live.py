@@ -40,7 +40,10 @@ class Table:
         self.items.pop((Key["PK"], Key["SK"]), None)
 
     def query(self, KeyConditionExpression, **kwargs):
-        pk, prefix = list(_values(KeyConditionExpression))
+        values = list(_values(KeyConditionExpression))
+        pk, prefix = values[0], values[1] if len(values) > 1 else ""
+        if len(values) > 1 and not prefix:                # like DynamoDB: an empty begins_with is a ValidationException
+            raise RuntimeError("ValidationException: begins_with needs a non-empty value")
         return {"Items": [json.loads(json.dumps(i)) for (p, s), i in sorted(self.items.items()) if p == pk and s.startswith(prefix)]}
 
     def update_item(self, Key, UpdateExpression, ExpressionAttributeValues):

@@ -98,8 +98,12 @@ class Live:
     def _get(self, code, sk):
         return self._t().get_item(Key={"PK": f"LIVE#{code}", "SK": sk}).get("Item")
 
-    def _query(self, code, prefix):
-        items, kwargs = [], {"KeyConditionExpression": Key("PK").eq(f"LIVE#{code}") & Key("SK").begins_with(prefix)}
+    def _query(self, code, prefix=""):
+        # DynamoDB rejects begins_with(""): for the whole session, ask by partition key alone
+        condition = Key("PK").eq(f"LIVE#{code}")
+        if prefix:
+            condition = condition & Key("SK").begins_with(prefix)
+        items, kwargs = [], {"KeyConditionExpression": condition}
         while True:
             page = self._t().query(**kwargs)
             items += [i for i in page.get("Items", []) if i["SK"].startswith(prefix)]
@@ -296,7 +300,7 @@ class Live:
         return [{"name": p.get("name") or "Learner", "score": int(p.get("score") or 0)} for p in ranked]
 
     def _host_view(self, code, current):
-        items = self._query(code, "")
+        items = self._query(code)
         questions = sorted((i for i in items if i["SK"].startswith("Q#")), key=lambda i: i["SK"])
         players = [i for i in items if i["SK"].startswith("PLAYER#")]
         answers = [i for i in items if i["SK"].startswith(f"ANSWER#{current:02d}#")] if current else []
