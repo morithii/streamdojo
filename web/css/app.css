@@ -629,3 +629,9 @@ a.btn { display: inline-block; text-decoration: none; margin-top: 1rem; }
 .lesson-plan .plan-glossary { list-style: none; padding: 0; display: grid; gap: .4rem; }
 .lesson-plan .plan-glossary li { display: grid; grid-template-columns: 1fr 2fr auto; gap: .4rem; }
 @media (max-width: 640px) { .lesson-plan .plan-glossary li { grid-template-columns: 1fr; } }
+
+/* Re-process progress bar */
+.progress-bar { height: 0.6rem; border-radius: 999px; background: var(--line, #233); overflow: hidden; margin: 0.5rem 0; }
+.progress-fill { height: 100%; width: 0; background: var(--accent, #7aa7ff); transition: width 0.8s ease; }
+.progress-bar.bad .progress-fill { background: var(--bad, #e66); }
+.reprocess .check { display: flex; gap: 0.5rem; align-items: center; font-size: 0.92rem; }

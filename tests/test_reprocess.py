@@ -171,6 +171,7 @@ def test_the_review_page_gets_live_progress():
     body = json.loads(m.handler({"httpMethod": "GET", "resource": "/lessons/{videoId}/objectives", "pathParameters": {"videoId": "v1"},
                                  "body": None, "requestContext": {"authorizer": {"claims": {"sub": "e", "cognito:groups": "educators"}}}},
                                 None)["body"])
+    assert body["progress"].pop("durationMs") is None                # no length yet: the bar assumes ~5 minutes
     assert body["progress"] == {"reprocessStartedAt": 1700000000, "reprocessMode": "captions", "stage": "TRANSLATING",
                                 "captionStatus": "READY", "objectivesStatus": "DRAFT_READY", "languages": ["en", "gl"]}
 

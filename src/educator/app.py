@@ -112,7 +112,8 @@ def progress_of(lesson):
     return {"reprocessStartedAt": int(lesson["reprocessStartedAt"]) if lesson.get("reprocessStartedAt") else None,
             "reprocessMode": lesson.get("reprocessMode"), "stage": lesson.get("stage"),
             "captionStatus": lesson.get("captionStatus"), "objectivesStatus": lesson.get("objectivesStatus"),
-            "languages": sorted(lesson.get("subtitleLanguages") or [])}
+            "languages": sorted(lesson.get("subtitleLanguages") or []),
+            "durationMs": int(lesson["durationMs"]) if lesson.get("durationMs") else None}   # for the time estimate
 
 
 def get_objectives(video_id):

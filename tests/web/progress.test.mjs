@@ -35,3 +35,13 @@ test("failures and stalls stop the spinner", () => {
   const stalled = reprocessSteps({ reprocessStartedAt: now - 31 * 60, reprocessMode: "draft", stage: "DRAFTING" }, now);
   assert.ok(stalled.stalled && !stalled.running);
 });
+
+test("the bar moves with time inside the current step, and never reaches 100% early", () => {
+  const draft = (ago) => reprocessSteps({ reprocessStartedAt: now - ago, reprocessMode: "draft", stage: "DRAFTING" }, now).percent;
+  assert.ok(draft(10) < draft(60) && draft(60) < draft(140));
+  assert.ok(draft(600) <= 95);                                   // past the usual time: waits just short of the end
+  const film = { reprocessMode: "captions", captionStatus: "PENDING", durationMs: 300_000, languages: [] };
+  const transcribing = reprocessSteps({ ...film, reprocessStartedAt: now - 1000, stage: "TRANSCRIBING" }, now).percent;
+  const translating = reprocessSteps({ ...film, reprocessStartedAt: now - 1, stage: "TRANSLATING", languages: ["gl"] }, now).percent;
+  assert.ok(transcribing < 50 && translating >= 46);             // a finished step jumps the bar forward
+});

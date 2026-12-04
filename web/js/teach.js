@@ -59,7 +59,7 @@ export async function renderTeach(app) {
                   return el("div", { className: "dash-progress" },
                     el("span", { className: `tag ${view.failed ? "bad" : view.stalled ? "warn" : "busy"}` },
                       view.failed ? "re-processing stopped" : view.stalled ? "may have stalled"
-                        : d.progress.reprocessMode === "captions" ? "re-transcribing…" : "redrafting…"),
+                        : `${d.progress.reprocessMode === "captions" ? "re-transcribing" : "redrafting"} · about ${view.percent}%`),
                     stepList(view));
                 })(),
               ),
@@ -561,47 +561,62 @@ function unpublishPanel(lesson, videoId) {
     status);
 }
 
-// Re-process a draft: redraft the questions from the (edited) transcript, or re-transcribe first
-function reprocessPanel(lesson, videoId) {
+// Re-process a draft with ONE button. It redrafts from the current subtitles (fast, keeps subtitle edits) -
+// unless the educator picks a different spoken language or ticks "listen again", then it re-transcribes first.
+function reprocessPanel(lesson, videoId, app) {
   if (lesson.objectivesStatus === "PUBLISHED") return unpublishPanel(lesson, videoId);   // live: move to draft first
+  const tracker = progressTracker(lesson, app, videoId);
+  const running = tracker && reprocessSteps(lesson.progress).running;
   const status = el("p", { className: "status", role: "status" });
+  const current = lesson.spokenLanguage || "";
   const spoken = el("select", { ariaLabel: "Language spoken in the film" },
-    ...spokenLanguageOptions(lesson.spokenLanguage || "").map((o) => el("option", { value: o.value, selected: o.selected }, o.label)));
-  const run = (mode, ask) => async (event) => {
-    const section = event.target.closest("section");
-    if (!(await confirmDialog(ask()))) return;
-    const buttons = section.querySelectorAll("button");
-    buttons.forEach((b) => { b.disabled = true; });
+    ...spokenLanguageOptions(current).map((o) => el("option", { value: o.value, selected: o.selected }, o.label)));
+  const again = el("input", { type: "checkbox" });
+  const button = el("button", { className: "btn" });
+  const languageName = () => spoken.options[spoken.selectedIndex].text;
+  const retranscribe = () => again.checked || spoken.value !== current;
+  const explain = el("p", { className: "meta" });
+  const update = () => {
+    button.textContent = retranscribe() ? `↻ Re-transcribe${spoken.value ? ` in ${languageName()}` : ""} and redraft` : "↻ Redraft lesson";
+    explain.textContent = retranscribe()
+      ? "Transcribe listens to the film again, every subtitle language is rebuilt, then ClipSensei redrafts. Takes a few minutes. Your subtitle edits are replaced."
+      : "ClipSensei redrafts the questions, teacher notes and lesson plan from the current subtitles, including your saved edits. About 2-3 minutes.";
+  };
+  spoken.onchange = update;
+  again.onchange = update;
+  update();
+  button.onclick = async () => {
+    const captions = retranscribe();
+    if (!(await confirmDialog(captions
+      ? { title: "Re-transcribe this film?", danger: true, confirmLabel: "Re-transcribe",
+          message: [`Transcribe listens again (${spoken.value ? languageName() : "detecting the language"}), every subtitle language is rebuilt, then ClipSensei redrafts.`,
+                    "Your subtitle edits and every objective on this page will be replaced."] }
+      : { title: "Redraft this lesson?", confirmLabel: "Redraft",
+          message: ["ClipSensei writes a new draft from the current subtitles - including your saved subtitle edits.",
+                    "It replaces every objective on this page, including ones you added or edited."] }))) return;
+    button.disabled = true;
     status.textContent = "Starting…";
     try {
-      const result = await api(`/lessons/${enc(videoId)}/reprocess`, { method: "POST",
-        body: mode === "captions" ? { mode, spokenLanguage: spoken.value } : { mode } });
-      status.textContent = `${result.message} Progress appears at the top of this page.`;
-      setTimeout(() => renderReview(document.getElementById("app") || document.querySelector("main"), videoId), 1200);
+      await api(`/lessons/${enc(videoId)}/reprocess`, { method: "POST",
+        body: captions ? { mode: "captions", spokenLanguage: spoken.value } : { mode: "draft" } });
+      renderReview(app, videoId);                     // redraw: the progress bar appears right here
     } catch (error) {
       status.textContent = error.message;
-      buttons.forEach((b) => { b.disabled = false; });
+      button.disabled = false;
     }
   };
   return el("section", { className: "reprocess" },
-    el("h2", {}, "Re-process this draft"),
-    el("p", { className: "meta" }, "Use these after fixing subtitles or adding vocabulary. ClipSensei's new draft replaces ",
+    el("h2", {}, "Redraft this lesson"),
+    el("p", { className: "meta" }, "Use this after fixing subtitles, adding vocabulary or background. ClipSensei's new draft replaces ",
       "every objective on this page - including ones you added or edited. The video and its safety check are kept."),
     lesson.languageWarning ? el("p", { className: "safety unchecked", role: "alert" }, "⚠ ", lesson.languageWarning) : null,
-    el("label", { className: "field" }, el("span", {}, "Language spoken in the film (used when re-transcribing)"), spoken),
-    el("div", { className: "row-input" },
-      el("button", { className: "btn ghost", onclick: run("draft", () => ({
-        title: "Redraft the questions?",
-        message: ["ClipSensei writes a new draft from the current subtitles - including your saved subtitle edits.",
-                  "It replaces every objective on this page, including ones you added or edited."],
-        confirmLabel: "Redraft" })) }, "↻ Redraft questions"),
-      el("button", { className: "btn ghost", onclick: run("captions", () => ({
-        title: "Re-transcribe this film?",
-        message: [`Transcribe listens to the film again (${spoken.value ? spoken.options[spoken.selectedIndex].text : "detecting the language"}), `
-                  + "every subtitle language is rebuilt, then ClipSensei redrafts.",
-                  "Your subtitle edits and every objective on this page will be replaced. To keep subtitle edits, use Redraft instead."],
-        confirmLabel: "Re-transcribe", danger: true })) }, "↻ Re-transcribe and redraft")),
-    status,
+    tracker,
+    running ? null : el("div", { className: "stack" },
+      el("label", { className: "field" }, el("span", {}, "Language spoken in the film"), spoken),
+      el("label", { className: "check" }, again, " Listen to the film again even though the language is the same (e.g. after adding vocabulary)"),
+      explain,
+      el("div", { className: "row-input" }, button),
+      status),
   );
 }
 
@@ -614,43 +629,64 @@ function stepList(view) {
       el("strong", {}, step.label), el("small", {}, step.detail || ""))));
 }
 
-// Live tracker while a redraft / re-transcribe runs: polls every 5 s, reloads the page when it's finished
+// Live tracker while a redraft / re-transcribe runs: a bar with an estimated %, the steps, and a reload when done.
+// It sits in the re-process panel, next to the buttons that started it.
 let progressTimer = null;
+let tickTimer = null;
+
+function progressBar() {
+  const fill = el("div", { className: "progress-fill" });
+  const bar = el("div", { className: "progress-bar" }, fill);
+  bar.setAttribute("role", "progressbar");
+  bar.setAttribute("aria-valuemin", "0");
+  bar.setAttribute("aria-valuemax", "100");
+  bar.set = (percent) => { fill.style.width = `${percent}%`; bar.setAttribute("aria-valuenow", String(percent)); };
+  return bar;
+}
 
 function progressTracker(lesson, app, videoId) {
   clearInterval(progressTimer);
-  const view = reprocessSteps(lesson.progress);
-  if (!view.steps.length) return null;
+  clearInterval(tickTimer);
+  if (!reprocessSteps(lesson.progress).steps.length) return null;
   const list = el("div");
   const heading = el("p", { className: "pipeline-now", role: "status" });
-  const draw = (v) => {
+  const bar = progressBar();
+  const draw = () => {
+    const v = reprocessSteps(lesson.progress);
+    const what = lesson.progress.reprocessMode === "captions" ? "Re-transcribing, translating, then ClipSensei redrafts"
+      : "ClipSensei is redrafting the questions and lesson plan";
     heading.textContent = v.failed ? "Re-processing stopped - see below, then try again."
       : v.stalled ? "This is taking much longer than usual - it may have stalled. You can start it again."
-      : lesson.progress.reprocessMode === "captions" ? "Re-transcribing, translating, then ClipSensei redrafts…"
-      : "ClipSensei is redrafting…";
+      : `${what} - about ${v.percent}%`;
+    bar.set(v.failed || v.stalled ? 100 : v.percent);
+    bar.classList.toggle("bad", v.failed || v.stalled);
     list.replaceChildren(stepList(v));
+    return v;
   };
-  draw(view);
-  if (view.running) {
+  if (draw().running) {
+    tickTimer = setInterval(() => {                     // the estimate moves every second between polls
+      if (!location.hash.includes(videoId)) return clearInterval(tickTimer);
+      if (!draw().running) clearInterval(tickTimer);
+    }, 1000);
     progressTimer = setInterval(async () => {
       if (!location.hash.includes(videoId)) return clearInterval(progressTimer);   // the educator moved on
       try {
         const fresh = await api(`/lessons/${enc(videoId)}/objectives`);
-        const next = reprocessSteps(fresh.progress);
-        if (!next.steps.length) {                       // finished: show the new draft
+        if (!reprocessSteps(fresh.progress).steps.length) {   // finished: show the new draft
           clearInterval(progressTimer);
+          clearInterval(tickTimer);
           renderReview(app, videoId);
           return;
         }
         lesson.progress = fresh.progress;
-        draw(next);
-        if (!next.running) clearInterval(progressTimer);
+        if (!draw().running) { clearInterval(progressTimer); clearInterval(tickTimer); }
       } catch {
         /* a missed poll is fine - try again in 5 s */
       }
     }, 5000);
   }
-  return el("section", { className: "reprocess-progress" }, heading, list);
+  return el("div", { className: "reprocess-progress" }, heading, bar, list,
+    el("p", { className: "meta" }, "You can leave this page - the dashboard shows progress too. The page refreshes when it's done."));
 }
 
 export async function renderReview(app, videoId) {
@@ -776,7 +812,10 @@ export async function renderReview(app, videoId) {
         el("small", {}, "Leave blank to keep the order lessons were published in. Lower numbers come first.")),
       titleStatus,
       suggestion,
-      progressTracker(lesson, app, videoId),
+      lesson.progress && reprocessSteps(lesson.progress).running
+        ? el("p", { className: "pipeline-now" }, el("a", { href: "#", onclick: (e) => { e.preventDefault();
+            document.querySelector(".reprocess")?.scrollIntoView({ behavior: "smooth" }); } }, "↓ Re-processing - see progress"))
+        : null,
       draftWarningPanel(lesson),
       lesson.languageWarning ? el("p", { className: "safety unchecked", role: "alert" }, "⚠ ", lesson.languageWarning) : null,
       safetyPanel(lesson, seek),
@@ -790,7 +829,7 @@ export async function renderReview(app, videoId) {
       list,
       addButton,
       reflectionEditor(lesson, videoId),
-      reprocessPanel(lesson, videoId),
+      reprocessPanel(lesson, videoId, app),
       el("div", { className: "decision" }, publishPanel, rejectPanel),
       el("section", { className: "danger-zone" },
         el("h2", {}, "Remove this lesson"),
