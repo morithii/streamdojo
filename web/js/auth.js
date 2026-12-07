@@ -109,6 +109,11 @@ export async function getIdToken() {
   }
 }
 
+// Step 11: one instructor role (the older creators/educators groups count too). Display only - the API decides.
+export function isInstructor(user) {
+  return Boolean(user) && user.groups.some((g) => ["instructors", "educators", "creators"].includes(g));
+}
+
 // Name and groups for the header. Display only: decoding is not verifying.
 export function currentUser() {
   const tokens = JSON.parse(sessionStorage.getItem(TOKENS) || "null");

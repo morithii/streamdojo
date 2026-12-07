@@ -172,8 +172,17 @@ Resources:
       UserPoolId: !Ref UserPool
       ManagedLoginVersion: 1                # classic hosted UI: no branding resource needed
 
-  # The three roles. Groups appear in every token as "cognito:groups",
+  # The roles. Groups appear in every token as "cognito:groups",
   # which is how each API function decides what the caller may do.
+  # Step 11: ONE instructor role makes, reviews and teaches lessons. The older creators and educators
+  # groups are kept so existing accounts keep working; both count as instructors everywhere.
+  InstructorsGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      UserPoolId: !Ref UserPool
+      GroupName: instructors
+      Description: Upload lessons, review ClipSensei's drafts, publish, see insights and run Live Dojo
+      Precedence: 0
   CreatorsGroup:
     Type: AWS::Cognito::UserPoolGroup
     Properties:

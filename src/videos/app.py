@@ -298,15 +298,19 @@ def release_title(title, video_id):
             raise
 
 
+# Step 11: one "instructor" role makes, reviews and teaches. The old creators/educators groups still count,
+# so existing accounts keep working; new instructors go in the "instructors" group.
+INSTRUCTOR_GROUPS = {"instructors", "educators", "creators"}
+
+
 def delete_video(user_id, groups, video_id, body):
     key = {"PK": f"VIDEO#{video_id}", "SK": "META"}
     item = table().get_item(Key=key).get("Item")
     if not item:
         return response(404, {"message": "Video not found"})
-    is_owner = item.get("creatorSub") == user_id and "creators" in groups
-    is_educator = "educators" in groups
-    if not (is_owner or is_educator):
-        return response(403, {"message": "Only the video's creator or an educator can delete it"})
+    if not groups & INSTRUCTOR_GROUPS:
+        return response(403, {"message": "Only an instructor can delete a video"})
+    is_owner = item.get("creatorSub") == user_id    # someone else deleting it: the uploader is told why
     reason = str(body.get("reason") or "").strip()[:500]
     now = datetime.now(timezone.utc)
 
@@ -347,8 +351,8 @@ def handler(event, context):
         except json.JSONDecodeError:
             body = {}
         return delete_video(user_id, groups, event["pathParameters"]["videoId"], body)
-    if "creators" not in groups:
-        return response(403, {"message": "Only creators can upload or list uploads"})
+    if not groups & INSTRUCTOR_GROUPS:
+        return response(403, {"message": "Only instructors can upload or list uploads"})
 
     if event["httpMethod"] == "GET":
         return list_videos(user_id)

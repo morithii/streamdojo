@@ -94,7 +94,7 @@ def progress(user_id):
 
 def handler(event, context):
     user_id, groups = caller(event)
-    if not groups & {"learners", "educators", "creators"}:
+    if not groups & {"learners", "instructors", "educators", "creators"}:
         return response(403, {"message": "Sign in to practise"})
     route, params = f"{event['httpMethod']} {event['resource']}", event.get("pathParameters") or {}
     if route == "GET /learn/lessons/{videoId}/practice":

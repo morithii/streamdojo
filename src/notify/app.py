@@ -53,21 +53,32 @@ def table():
 _emails = {}                                            # sub -> email, filled by educators() for this event
 
 
+INSTRUCTOR_GROUPS = ("instructors", "educators")       # step 11: instructors; educators is the older name
+
+
 def educators():
-    """Everyone in the Cognito 'educators' group (paginated). Also notes each one's email address."""
-    subs, kwargs = [], {"UserPoolId": USER_POOL_ID, "GroupName": "educators"}
-    while True:
-        page = client("cognito-idp").list_users_in_group(**kwargs)
-        for user in page.get("Users", []):
-            attributes = {a["Name"]: a["Value"] for a in user.get("Attributes", [])}
-            sub = attributes.get("sub")
-            if sub and user.get("Enabled", True):
-                subs.append(sub)
-                if attributes.get("email"):
-                    _emails[sub] = attributes["email"]
-        if not page.get("NextToken"):
-            return subs
-        kwargs["NextToken"] = page["NextToken"]
+    """Every instructor (Cognito groups 'instructors' and the older 'educators', paginated), each once.
+    Also notes each one's email address."""
+    subs = []
+    for group in INSTRUCTOR_GROUPS:
+        kwargs = {"UserPoolId": USER_POOL_ID, "GroupName": group}
+        while True:
+            try:
+                page = client("cognito-idp").list_users_in_group(**kwargs)
+            except Exception as error:                 # noqa: BLE001 - e.g. a group not created yet
+                print(json.dumps({"level": "WARNING", "message": "could not list group", "group": group, "error": str(error)}))
+                break
+            for user in page.get("Users", []):
+                attributes = {a["Name"]: a["Value"] for a in user.get("Attributes", [])}
+                sub = attributes.get("sub")
+                if sub and user.get("Enabled", True) and sub not in subs:
+                    subs.append(sub)
+                    if attributes.get("email"):
+                        _emails[sub] = attributes["email"]
+            if not page.get("NextToken"):
+                break
+            kwargs["NextToken"] = page["NextToken"]
+    return subs
 
 
 def send_email(to, detail_type, d, message, link):

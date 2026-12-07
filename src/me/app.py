@@ -9,7 +9,7 @@ import os
 import boto3
 
 ALLOWED_ORIGIN = os.environ.get("ALLOWED_ORIGIN", "*")
-KNOWN_GROUPS = {"creators", "educators", "learners"}
+KNOWN_GROUPS = {"instructors", "creators", "educators", "learners"}
 TABLE_NAME = os.environ.get("TABLE_NAME", "")
 _table = None
 

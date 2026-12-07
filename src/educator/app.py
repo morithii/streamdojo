@@ -895,10 +895,15 @@ def reprocess(video_id, body, user_id):
                                       else "ClipSensei is redrafting - about a minute."), "mode": mode})
 
 
+# Step 11: one "instructor" role makes, reviews and teaches. The old creators/educators groups still count,
+# so existing accounts keep working; new instructors go in the "instructors" group.
+INSTRUCTOR_GROUPS = {"instructors", "educators", "creators"}
+
+
 def handler(event, context):
     user_id, groups = caller(event)
-    if "educators" not in groups:
-        return response(403, {"message": "Only educators can review and publish lessons"})
+    if not groups & INSTRUCTOR_GROUPS:
+        return response(403, {"message": "Only instructors can review and publish lessons"})
     route, params = f"{event['httpMethod']} {event['resource']}", event.get("pathParameters") or {}
     try:
         body = json.loads(event.get("body") or "{}")

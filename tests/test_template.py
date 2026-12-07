@@ -56,10 +56,11 @@ def test_web_client_has_no_secret_and_uses_code_flow():
     assert client["AllowedOAuthFlows"] == ["code"]
 
 
-def test_three_groups_exist():
+def test_the_groups_exist():
+    # Step 11: instructors (one role that makes, reviews and teaches) + learners; the older two are kept
     resources = load_template()["Resources"]
     names = {r["Properties"]["GroupName"] for r in resources.values() if r["Type"] == "AWS::Cognito::UserPoolGroup"}
-    assert names == {"creators", "educators", "learners"}
+    assert names == {"instructors", "creators", "educators", "learners"}
 
 
 

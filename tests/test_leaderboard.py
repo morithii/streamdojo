@@ -64,10 +64,10 @@ def event(groups):
             "requestContext": {"authorizer": {"claims": {"sub": "x", "cognito:groups": groups}}}}
 
 
-def test_only_educators_can_see_the_leaderboard():
+def test_only_instructors_can_see_the_leaderboard():
     m = setup()
     assert m.handler(event("learners"), None)["statusCode"] == 403
-    assert m.handler(event("creators"), None)["statusCode"] == 403
+    assert m.handler(event("instructors"), None)["statusCode"] == 200
     assert m.handler(event("educators"), None)["statusCode"] == 200
 
 

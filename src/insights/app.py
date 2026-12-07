@@ -263,10 +263,15 @@ def leaderboard(topic_id, current=None):
     })
 
 
+# Step 11: one "instructor" role makes, reviews and teaches. The old creators/educators groups still count,
+# so existing accounts keep working; new instructors go in the "instructors" group.
+INSTRUCTOR_GROUPS = {"instructors", "educators", "creators"}
+
+
 def handler(event, context):
     _, groups = caller(event)
-    if "educators" not in groups:
-        return response(403, {"message": "Only educators can see lesson insights"})
+    if not groups & INSTRUCTOR_GROUPS:
+        return response(403, {"message": "Only instructors can see lesson insights"})
     route, params = f"{event['httpMethod']} {event['resource']}", event.get("pathParameters") or {}
     query = event.get("queryStringParameters") or {}
     if route == "GET /insights/lessons/{videoId}":

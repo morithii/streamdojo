@@ -86,10 +86,10 @@ def test_only_one_reprocess_at_a_time():
     assert len(m._clients["stepfunctions"].runs) == 1
 
 
-def test_bad_mode_and_non_educators_are_refused():
+def test_bad_mode_and_learners_are_refused():
     m = setup(lesson())
     assert reprocess(m, "everything")["statusCode"] == 400
-    assert reprocess(m, "draft", groups="creators")["statusCode"] == 403
+    assert reprocess(m, "draft", groups="learners")["statusCode"] == 403
 
 
 # ---- the pipeline's Lambdas honour a re-process ----

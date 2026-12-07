@@ -3,7 +3,7 @@
 # Creates demo StreamDojo accounts for reviewers - no real email needed.
 #   - dummy addresses at example.com (a reserved domain: can never reach a real person)
 #   - no invite email (SUPPRESS); a strong random PERMANENT password is set instead
-#   - added to learners, educators and creators, so they can see every part of the app
+#   - added to learners and instructors, so they can see every part of the app
 # Passwords are printed here in your terminal only: send each one privately.
 # Run it again to give someone a NEW password (the account itself is kept).
 #
@@ -15,7 +15,7 @@ set -euo pipefail
 PROFILE="${PROFILE:-streamdojo}"
 REGION="eu-west-2"
 STACK="streamdojo-dev"
-GROUPS_TO_ADD=(learners educators creators)
+GROUPS_TO_ADD=(learners instructors)
 
 aws_() { aws "$@" --profile "$PROFILE" --region "$REGION"; }
 

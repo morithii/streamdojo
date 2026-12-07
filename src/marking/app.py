@@ -348,7 +348,7 @@ class _ThisModule:
 
 def handler(event, context):
     user_id, display_name, groups = caller(event)
-    if not groups & {"learners", "educators", "creators"}:
+    if not groups & {"learners", "instructors", "educators", "creators"}:
         return response(403, {"message": "Sign in to practise"})
     route, params = f"{event['httpMethod']} {event['resource']}", event.get("pathParameters") or {}
     if route == "GET /learn/hint/{videoId}/{objectiveId}":
@@ -369,8 +369,8 @@ def handler(event, context):
             return response(400, {"message": "Body must be a JSON object"})
         live, code, now = Live(_ThisModule()), params.get("code", ""), utcnow()
         host_routes = ("POST /live", "POST /live/{code}/draft", "PUT /live/{code}/questions", "POST /live/{code}/control")
-        if route in host_routes and "educators" not in groups:
-            return response(403, {"message": "Only instructors (educators) can run a Live Dojo"})
+        if route in host_routes and not groups & {"instructors", "educators", "creators"}:
+            return response(403, {"message": "Only instructors can run a Live Dojo"})
         if route == "POST /live":
             return live.create(user_id, display_name, body, now)
         if route == "GET /live/{code}":

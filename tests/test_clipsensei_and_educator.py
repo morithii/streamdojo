@@ -154,10 +154,12 @@ def setup_educator(objectives_status="DRAFT_READY"):
     return edu, app, keys
 
 
-def test_learners_and_creators_cannot_use_educator_api():
+def test_only_instructors_use_the_review_api():
+    # Step 11: one instructor role - the new "instructors" group, and the older creators/educators groups too
     edu, _, _ = setup_educator()
-    for groups in ("learners", "creators"):
-        assert edu.handler(educator_event(groups, "GET", "/lessons"), None)["statusCode"] == 403
+    assert edu.handler(educator_event("learners", "GET", "/lessons"), None)["statusCode"] == 403
+    for groups in ("instructors", "creators", "educators"):
+        assert edu.handler(educator_event(groups, "GET", "/lessons"), None)["statusCode"] == 200
 
 
 def test_educator_sees_prompts_and_answer_key_together():

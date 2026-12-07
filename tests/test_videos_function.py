@@ -175,9 +175,8 @@ def test_creator_deletes_own_video_it_disappears_at_once_and_cleanup_is_announce
     assert sent["DetailType"] == "LessonDeleted" and detail["videoId"] == "v1" and detail["byEducator"] is False
 
 
-def test_another_creator_cannot_delete_but_an_educator_can_with_a_reason():
+def test_learners_cannot_delete_but_another_instructor_can_with_a_reason():
     videos = setup_delete(finished_lesson())
-    assert videos.handler(delete_event("[creators]", sub="someone-else"), None)["statusCode"] == 403
     assert videos.handler(delete_event("[learners]"), None)["statusCode"] == 403
     res = videos.handler(delete_event("[educators]", sub="edu-1", body={"reason": "Duplicate of lesson 3"}), None)
     assert res["statusCode"] == 202
@@ -307,3 +306,10 @@ def test_the_creator_can_say_which_language_is_spoken():
     assert written(videos, "VIDEO#")["spokenLanguage"] == "gl"
     videos = setup()
     assert videos.handler(event("creators", body={**GOOD, "spokenLanguage": "Galician"}), None)["statusCode"] == 400
+
+
+def test_an_instructor_in_the_new_group_can_remove_a_lesson():
+    # Step 11: the "instructors" group does what creators and educators used to
+    videos = setup_delete(finished_lesson())
+    assert videos.handler(delete_event("[instructors]", sub="inst-1", body={"reason": "Old version"}), None)["statusCode"] == 202
+    assert videos.INSTRUCTOR_GROUPS == {"instructors", "educators", "creators"}

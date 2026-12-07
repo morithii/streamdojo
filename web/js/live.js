@@ -10,7 +10,7 @@
 // =============================================================================
 import { confirmDialog, el, sensei } from "./dom.js";
 import { api } from "./api.js";
-import { currentUser } from "./auth.js";
+import { currentUser, isInstructor } from "./auth.js";
 import { starRow } from "./dojo.js";
 import { POLL_MS, clock, clockOffset, secondsLeft, tidyCode } from "./live-time.js";
 
@@ -60,7 +60,7 @@ function renderJoin(app) {
     if (value.length !== 6) { status.textContent = "A join code has 6 letters and numbers."; return; }
     location.hash = `#/live/${value}`;
   };
-  const host = user && user.groups.includes("educators") ? (() => {
+  const host = isInstructor(user) ? (() => {
     const title = el("input", { maxLength: 120, placeholder: "e.g. Week 3 - CloudFront and S3", ariaLabel: "Session title" });
     const hostStatus = el("p", { className: "status", role: "status" });
     const start = async (event) => {

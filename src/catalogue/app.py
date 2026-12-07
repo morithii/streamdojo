@@ -105,7 +105,7 @@ def get_lesson(video_id):
 
 
 def handler(event, context):
-    if not caller_groups(event) & {"learners", "educators", "creators"}:
+    if not caller_groups(event) & {"learners", "instructors", "educators", "creators"}:
         return response(403, {"message": "Sign in to watch lessons"})
     route, params = f"{event['httpMethod']} {event['resource']}", event.get("pathParameters") or {}
     if route == "GET /catalogue":

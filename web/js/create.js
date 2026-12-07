@@ -1,5 +1,5 @@
 // =============================================================================
-// Creator page (#/create) - creators group only (the API enforces this).
+// Upload page (#/create) - instructors only (the API enforces this). Step 11: part of the Instructor section.
 //
 // Uploading a video takes two requests:
 //   1. POST /videos            -> our API creates the lesson and returns a signed upload form
@@ -7,6 +7,7 @@
 // The video never passes through Lambda or API Gateway, and S3 itself enforces the 2 GB limit
 // and the file type written into the signed form. EventBridge then starts the pipeline.
 // =============================================================================
+import { isInstructor } from "./auth.js";
 import { el, promptDialog, sensei } from "./dom.js";
 import { api } from "./api.js";
 import { deleteControl } from "./remove.js";
@@ -329,7 +330,7 @@ function subtitlePicker() {
 }
 
 export async function renderCreate(app, user) {
-  const isEducator = user.groups.includes("educators");
+  const isEducator = isInstructor(user);       // step 11: every instructor reviews too
   const title = el("input", { placeholder: "e.g. Why a capstone project gets you hired", maxLength: 120 });
   const about = el("textarea", { rows: 4, maxLength: 1500,
     placeholder: "Who is in it, where it's set, and why it matters - e.g. María is an Afro-Colombian partera (traditional midwife) in Buenaventura, on Colombia's Pacific coast. Colombia has declared las parteras a national heritage practice." });
@@ -393,7 +394,8 @@ export async function renderCreate(app, user) {
     el("section", { className: "teach" },
       el("div", { className: "teach-head" },
         el("div", {},
-          el("p", { className: "eyebrow" }, "Creator"),
+          el("a", { className: "back", href: "#/teach" }, "← Instructor dashboard"),
+          el("p", { className: "eyebrow" }, "Instructor"),
           el("h1", {}, "Upload a lesson"),
         ),
         sensei("Drop in a video. I'll stream it in HD, add subtitles in 5 languages and draft the practice questions."),
