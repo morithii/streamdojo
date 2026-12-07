@@ -289,3 +289,17 @@ def test_educator_reaches_the_pipeline_by_name_not_ref():
     educator = load_template()["Resources"]["EducatorFunction"]["Properties"]
     assert educator["Environment"]["Variables"]["PIPELINE_ARN"] != {"Ref": "ProcessVideoStateMachine"}
     assert "stateMachine:streamdojo-${Environment}-process-video" in educator["Environment"]["Variables"]["PIPELINE_ARN"]["Fn::Sub"]
+
+
+def test_every_cloudfront_path_sends_streamdojos_security_headers():
+    # Step 13 (DevSecOps): the website, the API and the videos all get CSP, HSTS, nosniff and no framing
+    resources = load_template()["Resources"]
+    distribution = resources["SiteDistribution"]["Properties"]["DistributionConfig"]
+    behaviours = [distribution["DefaultCacheBehavior"], *distribution["CacheBehaviors"]]
+    assert all(b.get("ResponseHeadersPolicyId") == {"Ref": "SecurityHeadersPolicy"} for b in behaviours)
+    headers = resources["SecurityHeadersPolicy"]["Properties"]["ResponseHeadersPolicyConfig"]["SecurityHeadersConfig"]
+    csp = str(headers["ContentSecurityPolicy"]["ContentSecurityPolicy"])
+    for rule in ("default-src 'self'", "object-src 'none'", "frame-ancestors 'none'", "script-src 'self' https://cdn.jsdelivr.net"):
+        assert rule in csp
+    assert "unsafe-inline" not in csp and "unsafe-eval" not in csp
+    assert headers["StrictTransportSecurity"]["AccessControlMaxAgeSec"] >= 31536000

@@ -1315,6 +1315,56 @@ Resources:
           return request;
         }
 
+  # Step 13 (DevSecOps): security headers on EVERY response - the website, the API and the videos.
+  # Content-Security-Policy says exactly where the page may load things from, so injected script can't run
+  # and data can't be sent anywhere else. Each source below is there for a reason:
+  #   script-src  'self' + jsDelivr (hls.js, also pinned with a SHA-384 integrity hash in index.html)
+  #   connect-src 'self' (our API, subtitles, video) + our Cognito domain (exchanging the sign-in code for tokens)
+  #               + S3 in our region (uploads go straight from the browser to S3 with a signed, short-lived form)
+  #   media-src / worker-src  blob: - hls.js plays video through MediaSource and parses it in a Web Worker
+  #   frame-ancestors 'none' - nobody can put StreamDojo in an iframe (clickjacking)
+  SecurityHeadersPolicy:
+    Type: AWS::CloudFront::ResponseHeadersPolicy
+    Properties:
+      ResponseHeadersPolicyConfig:
+        Name: !Sub streamdojo-${Environment}-security-headers
+        Comment: CSP, HSTS, nosniff, no framing, strict referrer, Permissions-Policy
+        SecurityHeadersConfig:
+          ContentSecurityPolicy:
+            Override: true
+            ContentSecurityPolicy: !Sub >-
+              default-src 'self';
+              script-src 'self' https://cdn.jsdelivr.net;
+              style-src 'self';
+              img-src 'self' data:;
+              media-src 'self' blob:;
+              worker-src 'self' blob:;
+              connect-src 'self' https://streamdojo-${Environment}-${AWS::AccountId}.auth.${AWS::Region}.amazoncognito.com
+              https://s3.${AWS::Region}.amazonaws.com https://*.s3.${AWS::Region}.amazonaws.com;
+              font-src 'self';
+              object-src 'none';
+              base-uri 'self';
+              form-action 'self';
+              frame-ancestors 'none';
+              upgrade-insecure-requests
+          StrictTransportSecurity:            # browsers only ever use HTTPS for this site, for a year
+            Override: true
+            AccessControlMaxAgeSec: 31536000
+            IncludeSubdomains: true
+          ContentTypeOptions:                 # X-Content-Type-Options: nosniff
+            Override: true
+          FrameOptions:                       # older browsers' version of frame-ancestors 'none'
+            Override: true
+            FrameOption: DENY
+          ReferrerPolicy:                     # other sites never see our full URLs (lesson IDs, join codes)
+            Override: true
+            ReferrerPolicy: strict-origin-when-cross-origin
+        CustomHeadersConfig:
+          Items:
+            - Header: Permissions-Policy      # no camera or location; microphone only for our own pages (Live Dojo later)
+              Value: camera=(), geolocation=(), payment=(), usb=(), microphone=(self)
+              Override: true
+
   SiteDistribution:
     Type: AWS::CloudFront::Distribution
     Properties:
@@ -1347,7 +1397,7 @@ Resources:
           ViewerProtocolPolicy: redirect-to-https
           Compress: true
           CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6          # Managed-CachingOptimized
-          ResponseHeadersPolicyId: 67f7725c-6f97-4210-82d7-5512b31e9d03 # Managed-SecurityHeadersPolicy (HSTS, nosniff...)
+          ResponseHeadersPolicyId: !Ref SecurityHeadersPolicy           # StreamDojo's own: CSP, HSTS, nosniff... (step 13)
         CacheBehaviors:
           - PathPattern: /api/*
             TargetOriginId: api
@@ -1355,6 +1405,7 @@ Resources:
             AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
             CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad          # Managed-CachingDisabled: never cache personal data
             OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac  # Managed-AllViewerExceptHostHeader: passes the Authorization header
+            ResponseHeadersPolicyId: !Ref SecurityHeadersPolicy           # the API gets the same security headers
             FunctionAssociations:
               - EventType: viewer-request
                 FunctionARN: !GetAtt StripPrefixFunction.FunctionMetadata.FunctionARN
@@ -1363,7 +1414,7 @@ Resources:
             ViewerProtocolPolicy: redirect-to-https
             Compress: true
             CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6          # video segments never change: cache hard
-            ResponseHeadersPolicyId: 67f7725c-6f97-4210-82d7-5512b31e9d03
+            ResponseHeadersPolicyId: !Ref SecurityHeadersPolicy
             FunctionAssociations:
               - EventType: viewer-request
                 FunctionARN: !GetAtt StripPrefixFunction.FunctionMetadata.FunctionARN
