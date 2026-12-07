@@ -11,16 +11,25 @@ import mimetypes
 import os
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
 
+def https_only(url):
+    """Only ever send the token or the video over HTTPS - never file://, ftp:// or plain http:// (Bandit B310)."""
+    if urllib.parse.urlsplit(url).scheme != "https":
+        sys.exit(f"Refusing a non-HTTPS address: {url}")
+    return url
+
+
 def api_post(url, token, payload):
     req = urllib.request.Request(
-        url, data=json.dumps(payload).encode(), method="POST",
+        https_only(url), data=json.dumps(payload).encode(), method="POST",
         headers={"Authorization": token, "Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(req) as resp:
+    # Bandit B310 accepted: https_only() above has already refused any scheme but https
+    with urllib.request.urlopen(req) as resp:  # nosec B310
         return json.loads(resp.read())
 
 
@@ -51,10 +60,11 @@ def main():
     print(f"Lesson created: {created['videoId']} - uploading {size / 1e6:.1f} MB to S3...")
 
     body, ctype = multipart(created["upload"]["fields"], file_path, content_type)
-    req = urllib.request.Request(created["upload"]["url"], data=body, method="POST",
+    req = urllib.request.Request(https_only(created["upload"]["url"]), data=body, method="POST",
                                  headers={"Content-Type": ctype})
     try:
-        with urllib.request.urlopen(req) as resp:
+        # Bandit B310 accepted: https_only() has already refused any scheme but https
+        with urllib.request.urlopen(req) as resp:  # nosec B310
             print(f"Upload finished: HTTP {resp.status}")         # S3 returns 204 No Content on success
     except urllib.error.HTTPError as err:
         print(f"Upload failed: HTTP {err.code}\n{err.read().decode()}")

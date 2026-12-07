@@ -1,0 +1,18 @@
+# Dependabot: weekly pull requests that keep packages and GitHub Actions up to date
+# (security fixes still arrive as soon as they're published - that's "Dependabot security updates" in Settings).
+version: 2
+updates:
+  - package-ecosystem: pip              # requirements-dev.txt and requirements-security.txt
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      python-tools:
+        patterns: ["*"]                 # one pull request for all of them, not one each
+  - package-ecosystem: github-actions   # updates the pinned commit SHAs in .github/workflows
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

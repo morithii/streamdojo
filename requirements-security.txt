@@ -1,0 +1,4 @@
+# Security scanners used by the CI pipeline's "security" job (pinned, so results don't change underneath us)
+bandit==1.9.4        # Python code: unsafe calls (shell, eval, insecure URLs...)
+checkov==3.4.14      # template.yaml: risky AWS settings (see .checkov.yaml for accepted findings and why)
+pip-audit==2.10.1    # Python packages with known vulnerabilities

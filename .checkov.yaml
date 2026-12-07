@@ -1,0 +1,49 @@
+# =============================================================================
+# Checkov (infrastructure-as-code scanner) settings for template.yaml
+#
+# Every check skipped below is a DELIBERATE decision, with the reason next to it - our accepted-risk register.
+# A skipped check is not ignored forever: "revisit" says which step looks at it again.
+# Anything NOT listed here fails the pipeline, so a new risky setting can't slip in unnoticed.
+# =============================================================================
+framework:
+  - cloudformation
+compact: true
+quiet: true
+skip-check:
+  # ---- Lambda --------------------------------------------------------------------------------------------
+  # No VPC: the functions only call AWS APIs (DynamoDB, S3, Bedrock...) over TLS with IAM, and there's nothing
+  # private to reach. A VPC would add NAT Gateway cost (~£30/month) against a £20/month budget, for no gain.
+  - CKV_AWS_117
+  # No per-function reserved concurrency: the account's concurrency limit is low, and reserving it per function
+  # would starve the others. Throttles are watched by alarms instead.            revisit: step 15 (scalability)
+  - CKV_AWS_115
+  # No dead-letter queue: API functions are called synchronously (the caller gets the error); pipeline functions
+  # run in Step Functions, which retries and records every failure.              revisit: step 16 (operations)
+  - CKV_AWS_116
+  # Environment variables hold only names (tables, buckets, model IDs) - never secrets - and Lambda already
+  # encrypts them at rest with an AWS-managed key.
+  - CKV_AWS_173
+  # ---- Data ---------------------------------------------------------------------------------------------
+  # DynamoDB is encrypted at rest with an AWS-owned key. A customer-managed KMS key adds cost for no extra
+  # protection at this scale.                                                     revisit: step 13 (if a customer requires it)
+  - CKV_AWS_119
+  # The pipeline's log group uses CloudWatch's default encryption; it holds no learner answers.
+  - CKV_AWS_158
+  # Versioning on the processed-media and website buckets: both are rebuilt from source (originals in the
+  # versioned upload bucket; the site from git).                                  revisit: step 14 (disaster recovery)
+  - CKV_AWS_21
+  # ---- Logging --------------------------------------------------------------------------------------------
+  # S3 server access logs, CloudFront access logs and API Gateway access logs: worth having, planned with the
+  # monitoring work (CloudFront logs -> Athena is a planned analytics feature).  revisit: step 16 (operations)
+  - CKV_AWS_18
+  - CKV_AWS_86
+  - CKV_AWS_76
+  # ---- Edge -------------------------------------------------------------------------------------------------
+  # API Gateway caching: every response is per signed-in user, so a shared cache would be wrong (and costs money).
+  - CKV_AWS_120
+  # AWS WAF on CloudFront: ~£5-8/month before requests. Cognito sign-in, API throttling and Bedrock alarms protect
+  # the API today.                                                                revisit: step 13 (rest of security)
+  - CKV_AWS_68
+  # Minimum TLS 1.2: not settable while the site uses CloudFront's default *.cloudfront.net certificate.
+  # Fixed by moving to the custom domain with an ACM certificate (TLSv1.2_2021). revisit: step 15 / custom domain
+  - CKV_AWS_174

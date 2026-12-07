@@ -30,4 +30,9 @@ You can expect a reply within 7 days. Please give me reasonable time to fix the 
 - Deploys use GitHub OIDC: no long-lived AWS keys are stored in GitHub
 - Pull requests run checks without any AWS access
 - Secret scanning with push protection, Dependabot alerts and security updates, and CodeQL code scanning are on
+- Every push is scanned before anything is deployed: Gitleaks (secrets, whole history), Bandit (Python),
+  Checkov (the SAM template) and pip-audit (packages). The deploy only runs if these and the tests pass
+- Accepted infrastructure findings are listed with their reasons in `.checkov.yaml`
+- After each deploy, an OWASP ZAP baseline scan checks the live site
+- GitHub Actions are pinned to commit SHAs and kept current by Dependabot
 - Learners' answer keys are kept in a separate DynamoDB table that the learner-facing API cannot read
