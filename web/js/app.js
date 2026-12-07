@@ -9,13 +9,13 @@
 //   #/create           upload lessons and follow them through the pipeline (see create.js)
 //   #/teach...         the educator dashboard (see teach.js)
 // =============================================================================
-import { initAuth, signIn, signOut, currentUser } from "./auth.js";
+import { initAuth, signIn, signOut, currentUser, isInstructor } from "./auth.js";
 import { api, setApiBase } from "./api.js";
 import { el, formatDuration, sensei } from "./dom.js";
 import { lessonPlayer, stopPlayer } from "./player.js";
 import { runPractice } from "./practice.js";
 import { renderGrading } from "./grading.js";
-import { renderTeach, renderReview, renderInsights, renderVocabulary, renderPlanLibrary } from "./teach.js";
+import { renderTeach, renderReview, renderInsights, renderVocabulary, renderPlanLibrary, renderPlanPrint } from "./teach.js";
 import { renderLive } from "./live.js";
 import { renderLeaderboard } from "./leaderboard.js";
 import { renderCreate } from "./create.js";
@@ -36,14 +36,13 @@ function renderAccount() {
     return;
   }
   const page = location.hash.split("/")[1] || "";
-  const section = page === "create" ? "create" : page === "teach" ? "teach" : page === "live" ? "live" : "learn";
+  const section = page === "create" || page === "teach" ? "teach" : page === "live" ? "live" : "learn";
   const link = (key, href, label) => el("a", {
     className: `btn ghost nav ${section === key ? "active" : ""}`, href,
     ariaCurrent: section === key ? "page" : null,
   }, label);
   account.replaceChildren(
-    user.groups.includes("creators") ? link("create", "#/create", "Creator") : "",
-    user.groups.includes("educators") ? link("teach", "#/teach", "Educator") : "",
+    isInstructor(user) ? link("teach", "#/teach", "Instructor") : "",
     link("learn", "#/", "Learner"),
     link("live", "#/live", "Live Dojo"),
     dojoChip(),
@@ -169,6 +168,7 @@ async function route() {
     if (page === "teach" && id === "leaderboard") return await renderLeaderboard(app, sub && decodeURIComponent(sub));
     if (page === "teach" && id === "vocabulary") return await renderVocabulary(app);
     if (page === "teach" && id === "plans") return await renderPlanLibrary(app);
+    if (page === "teach" && id === "plan" && sub) return await renderPlanPrint(app, decodeURIComponent(sub));
     if (page === "teach" && id === "insights" && sub) return await renderInsights(app, decodeURIComponent(sub));
     if (page === "teach") return await renderTeach(app);
     if (page === "create") return await renderCreate(app, currentUser());

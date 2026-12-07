@@ -1,5 +1,5 @@
 // =============================================================================
-// Educator dashboard (educators group only - the API enforces this, the UI just hides the link).
+// Instructor dashboard (instructors only - the API enforces this, the UI just hides the link).
 //
 //   #/teach                    drafts waiting for review + published lessons
 //   #/teach/review/<id>        WATCH the lesson, edit ClipSensei's objectives, publish or reject
@@ -35,8 +35,12 @@ export async function renderTeach(app) {
     el("section", { className: "teach" },
       el("div", { className: "teach-head" },
         el("div", {},
-          el("p", { className: "eyebrow" }, "Educator"),
+          el("p", { className: "eyebrow" }, "Instructor"),
           el("h1", {}, "Your dojo"),
+          el("a", { className: "btn", href: "#/create" }, "⬆ Upload a lesson"),
+          " ",
+          el("a", { className: "btn ghost", href: "#/live" }, "🎙 Live Dojo"),
+          " ",
           el("a", { className: "btn ghost", href: "#/teach/leaderboard" }, "🏆 Leaderboard"),
           " ",
           el("a", { className: "btn ghost", href: "#/teach/vocabulary" }, "📖 Vocabulary"),
@@ -342,7 +346,9 @@ function lessonPlanPanel(lesson, videoId) {
   };
 
   return el("section", { className: "lesson-plan" },
-    el("h2", {}, "Lesson plan"),
+    el("div", { className: "row-input" }, el("h2", {}, "Lesson plan"),
+      el("a", { className: "btn ghost small", href: `#/teach/plan/${enc(videoId)}`, target: "_blank", rel: "noopener" },
+        "🖨 Print view")),
     el("p", { className: "meta" }, lesson.lessonPlan
       ? "Drafted by ClipSensei around the objectives below - a starter, the film with focus questions, a discussion and a close. Edit it to fit your class. Only educators see it."
       : "ClipSensei drafts a lesson plan the next time this lesson is drafted or redrafted. You can also write one here."),
@@ -804,7 +810,7 @@ export async function renderReview(app, videoId) {
 
   app.replaceChildren(
     el("section", { className: "teach" },
-      el("a", { className: "back", href: "#/teach" }, "← Educator dashboard"),
+      el("a", { className: "back", href: "#/teach" }, "← Instructor dashboard"),
       el("p", { className: "eyebrow" }, isDraft ? "Review ClipSensei's draft" : "Edit live objectives"),
       el("div", { className: "row-input" }, titleInput,
         el("button", { className: "btn ghost", onclick: saveTitle }, "Save")),
@@ -857,7 +863,7 @@ export async function renderInsights(app, videoId) {
 
   app.replaceChildren(
     el("section", { className: "teach" },
-      el("a", { className: "back", href: "#/teach" }, "← Educator dashboard"),
+      el("a", { className: "back", href: "#/teach" }, "← Instructor dashboard"),
       el("p", { className: "eyebrow" }, `Insights · ${data.topicName || ""}`),
       el("h1", {}, data.title),
       el("div", { className: "note" },
@@ -994,8 +1000,8 @@ export async function renderPlanLibrary(app) {
   };
   app.replaceChildren(
     el("section", { className: "teach" },
-      el("a", { className: "back", href: "#/teach" }, "← Educator dashboard"),
-      el("p", { className: "eyebrow" }, "Educator"),
+      el("a", { className: "back", href: "#/teach" }, "← Instructor dashboard"),
+      el("p", { className: "eyebrow" }, "Instructor"),
       el("h1", {}, "Lesson plan examples"),
       sensei("Show me up to three plans you like, and I'll write every new lesson plan in the same style - how it's worded, how long each part is, how short the close is. I never copy their content: everything in a plan comes from its own film. An example with the same title as a lesson is skipped for that lesson."),
       el("label", { className: "field" }, el("span", {}, "What your platform offers (built into every plan where it fits)"), platform),
@@ -1006,13 +1012,49 @@ export async function renderPlanLibrary(app) {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Printable lesson plan (step 7c): everything a teacher needs on paper - or "Save as PDF" in the print dialog
+// ---------------------------------------------------------------------------
+export async function renderPlanPrint(app, videoId) {
+  const lesson = await api(`/lessons/${enc(videoId)}/objectives`);
+  const plan = lesson.lessonPlan;
+  const notes = lesson.teacherNotes || {};
+  const film = lesson.durationMs ? `${Math.round(lesson.durationMs / 60000)}-minute film` : "film";
+  app.replaceChildren(el("article", { className: "plan-print" },
+    el("div", { className: "no-print row-input" },
+      el("button", { className: "btn", onclick: () => window.print() }, "🖨 Print or save as PDF"),
+      el("a", { className: "btn ghost", href: `#/teach/review/${enc(videoId)}` }, "← Back to the lesson")),
+    el("p", { className: "eyebrow" }, "StreamDojo lesson plan"),
+    el("h1", {}, lesson.title || "Lesson"),
+    el("p", { className: "meta" }, [plan ? `${plan.totalMinutes} minutes` : null, film, notes.suggestedAge].filter(Boolean).join(" · ")),
+    plan?.overview ? el("p", { className: "lead" }, plan.overview) : null,
+    lesson.objectives.length ? el("section", {}, el("h2", {}, "Learning objectives"),
+      el("ul", {}, ...lesson.objectives.map((o) => el("li", {}, o.objective)))) : null,
+    notes.context ? el("section", {}, el("h2", {}, "Background for the teacher"), el("p", {}, notes.context)) : null,
+    plan ? el("section", {}, el("h2", {}, "The lesson"),
+      el("ol", { className: "plan-print-steps" }, ...plan.steps.map((s) => el("li", {},
+        el("h3", {}, s.title, el("span", { className: "minutes" }, `${s.minutes} min`)),
+        s.activity ? el("p", {}, s.activity) : null,
+        s.questions.length ? el("ul", {}, ...s.questions.map((q) => el("li", {}, q))) : null))))
+      : el("p", {}, "This lesson has no lesson plan yet - redraft it, or write one on the review page."),
+    plan?.glossary?.length ? el("section", {}, el("h2", {}, "Glossary"),
+      el("dl", { className: "plan-print-glossary" }, ...plan.glossary.flatMap((g) => [el("dt", {}, g.term), el("dd", {}, g.meaning)]))) : null,
+    plan?.adaptations?.length ? el("section", {}, el("h2", {}, "Tips for different classes"),
+      el("ul", {}, ...plan.adaptations.map((a) => el("li", {}, a)))) : null,
+    notes.sensitiveMoments?.length ? el("section", {}, el("h2", {}, "Sensitive moments to know about"),
+      el("ul", {}, ...notes.sensitiveMoments.map((m) => el("li", {}, el("strong", {}, `${m.timestamp} ${m.topic}: `), m.note)))) : null,
+    lesson.reflectionQuestions?.length ? el("section", {}, el("h2", {}, "Reflection questions (learners see these)"),
+      el("ul", {}, ...lesson.reflectionQuestions.map((q) => el("li", {}, q)))) : null,
+    el("p", { className: "meta plan-print-foot" }, "Drafted by ClipSensei and reviewed by an educator · StreamDojo")));
+}
+
 export async function renderVocabulary(app) {
   const { languages } = await api("/vocabulary");
   const reload = () => renderVocabulary(app);
   app.replaceChildren(
     el("section", { className: "teach" },
-      el("a", { className: "back", href: "#/teach" }, "← Educator dashboard"),
-      el("p", { className: "eyebrow" }, "Educator"),
+      el("a", { className: "back", href: "#/teach" }, "← Instructor dashboard"),
+      el("p", { className: "eyebrow" }, "Instructor"),
       el("h1", {}, "Vocabulary"),
       sensei("Add names, places and specialist words my transcriber might mishear - like partería, Tomaseca or Buenaventura. They help every new upload in that language."),
       el("p", { className: "meta" }, "One word or phrase per line. Letters only - spell numbers out (\"twenty twenty\", not 2020). ",
