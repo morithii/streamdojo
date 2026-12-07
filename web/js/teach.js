@@ -393,6 +393,17 @@ function reflectionEditor(lesson, videoId) {
 // ---------------------------------------------------------------------------
 // Subtitle editor: fix the lines Transcribe got wrong, while watching
 // ---------------------------------------------------------------------------
+// Scroll ONLY the subtitle list so a line is visible - never the page. (scrollIntoView scrolls every scrollable
+// parent, including the page: while the video played, the page kept jumping down to the subtitles.)
+function scrollWithin(box, row) {
+  if (!box || !row) return;
+  const boxRect = box.getBoundingClientRect();
+  const rowRect = row.getBoundingClientRect();
+  if (rowRect.top >= boxRect.top && rowRect.bottom <= boxRect.bottom) return;      // already visible: leave it
+  const offset = rowRect.top - boxRect.top - (box.clientHeight - rowRect.height) / 2;
+  box.scrollTo({ top: box.scrollTop + offset, behavior: "smooth" });
+}
+
 function subtitleEditor(lesson, videoId, player, reload) {
   const subs = lesson.subtitles || [];
   if (!subs.length || !player) return null;
@@ -517,7 +528,7 @@ function subtitleEditor(lesson, videoId, player, reload) {
     rows[shown]?.classList.remove("now");
     rows[now]?.classList.add("now");
     shown = now;
-    if (now >= 0 && follow.checked && !search.value) rows[now].scrollIntoView({ block: "nearest", behavior: "smooth" });
+    if (now >= 0 && follow.checked && !search.value) scrollWithin(list, rows[now]);
   });
 
   const save = async () => {

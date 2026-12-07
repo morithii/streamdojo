@@ -36,3 +36,12 @@ def test_no_browser_popups_only_streamdojo_dialogs():
     offenders = [f"{p.name}: {line.strip()}" for p in BROWSER_MODULES for line in p.read_text().splitlines()
                  if re.search(r"(?<![\w.])(window\.)?(confirm|prompt|alert)\(", line) and not line.strip().startswith("//")]
     assert offenders == []
+
+
+def test_following_the_video_never_scrolls_the_page():
+    # While a lesson plays, the subtitle list follows the spoken line - by scrolling the LIST only.
+    # scrollIntoView there made the page jump back to the subtitles whenever the instructor scrolled up.
+    teach = (Path(__file__).resolve().parent.parent / "web/js/teach.js").read_text()
+    handler = teach[teach.index('addEventListener("timeupdate"'):]
+    handler = handler[:handler.index("});")]
+    assert "scrollIntoView" not in handler and "scrollWithin(list" in handler
