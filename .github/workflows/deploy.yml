@@ -114,15 +114,27 @@ jobs:
       - name: Build
         run: sam build
       - name: Deploy
-        # --role-arn: CloudFormation creates resources with its own execution role
-        # AlertEmail comes from a secret so the address is never in the public repo
-        run: >
-          sam deploy
-          --no-confirm-changeset
-          --no-fail-on-empty-changeset
-          --role-arn ${{ secrets.AWS_CFN_EXEC_ROLE_ARN }}
-          --parameter-overrides "Environment=dev AlertEmail=${{ secrets.ALERT_EMAIL }} EducatorEmailFrom=${{ secrets.EDUCATOR_EMAIL_FROM }}
-          DomainName=\"${{ vars.SITE_DOMAIN }}\" CertificateArn=\"${{ vars.SITE_CERTIFICATE_ARN }}\" HostedZoneId=\"${{ vars.SITE_HOSTED_ZONE_ID }}\""
+        # --role-arn: CloudFormation creates resources with its own execution role.
+        # AlertEmail comes from a secret so the address is never in the public repo.
+        # Custom domain: only when the SITE_DOMAIN variable is set - values are passed plainly, never with quote marks
+        # (quotes would become part of the value, e.g. a certificate ARN CloudFront can't find).
+        env:
+          SITE_DOMAIN: ${{ vars.SITE_DOMAIN }}
+          SITE_CERTIFICATE_ARN: ${{ vars.SITE_CERTIFICATE_ARN }}
+          SITE_HOSTED_ZONE_ID: ${{ vars.SITE_HOSTED_ZONE_ID }}
+          ALERT_EMAIL: ${{ secrets.ALERT_EMAIL }}
+          EDUCATOR_EMAIL_FROM: ${{ secrets.EDUCATOR_EMAIL_FROM }}
+        run: |
+          OVERRIDES="Environment=dev AlertEmail=${ALERT_EMAIL} EducatorEmailFrom=${EDUCATOR_EMAIL_FROM}"
+          if [ -n "$SITE_DOMAIN" ]; then
+            OVERRIDES="$OVERRIDES DomainName=${SITE_DOMAIN} CertificateArn=${SITE_CERTIFICATE_ARN} HostedZoneId=${SITE_HOSTED_ZONE_ID}"
+            echo "Custom domain: $SITE_DOMAIN"
+          fi
+          sam deploy \
+            --no-confirm-changeset \
+            --no-fail-on-empty-changeset \
+            --role-arn "${{ secrets.AWS_CFN_EXEC_ROLE_ARN }}" \
+            --parameter-overrides "$OVERRIDES"
 
       - name: Publish website
         id: publish
