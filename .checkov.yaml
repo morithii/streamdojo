@@ -44,6 +44,6 @@ skip-check:
   # AWS WAF on CloudFront: ~£5-8/month before requests. Cognito sign-in, API throttling and Bedrock alarms protect
   # the API today.                                                                revisit: step 13 (rest of security)
   - CKV_AWS_68
-  # Minimum TLS 1.2: not settable while the site uses CloudFront's default *.cloudfront.net certificate.
-  # Fixed by moving to the custom domain with an ACM certificate (TLSv1.2_2021). revisit: step 15 / custom domain
+  # Minimum TLS 1.2: set (TLSv1.2_2021) whenever the custom domain is on, which it is in production. Checkov can't
+  # see through the template's If, and without a domain CloudFront's default certificate can't set a minimum.
   - CKV_AWS_174

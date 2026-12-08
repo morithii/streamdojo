@@ -15,7 +15,7 @@ An AI teaching assistant for video courses, built serverless on AWS.
 ![Amazon Bedrock](https://img.shields.io/badge/GenAI-Amazon%20Bedrock-2ec4b6)
 ![Region](https://img.shields.io/badge/region-eu--west--2%20London-232F3E)
 
-[**Live demo**](https://d3o2fyzv0kkngb.cloudfront.net) · [Live Dojo](#live-dojo-questions-during-a-live-class) · [Architecture](#architecture) · [DevSecOps](#devsecops-pipeline) · [Design decisions](#design-decisions) · [Roadmap](#roadmap)
+[**Live demo**](https://streamdojo.cloudclub.io) · [Live Dojo](#live-dojo-questions-during-a-live-class) · [Architecture](#architecture) · [DevSecOps](#devsecops-pipeline) · [Design decisions](#design-decisions) · [Roadmap](#roadmap)
 
 </div>
 
@@ -160,7 +160,7 @@ Every diagram is drawn as code with the official AWS icons ([`docs/architecture/
 
 | Layer | AWS services | Role |
 |---|---|---|
-| Front door | CloudFront, Cognito | One HTTPS address for the site (`/`), API (`/api`) and video (`/media`) with security headers (CSP, HSTS); PKCE sign-in; groups are roles |
+| Front door | Route 53, ACM, CloudFront, Cognito | One HTTPS address, streamdojo.cloudclub.io, for the site (`/`), API (`/api`) and video (`/media`) with security headers (CSP, HSTS); PKCE sign-in; groups are roles |
 | API | API Gateway, Lambda (Python 3.12, arm64) | Catalogue, practice, reviews, gradings, instructor review, subtitles and vocabulary, insights, leaderboard, notifications, **Live Dojo** |
 | Video pipeline | S3, EventBridge, Step Functions, MediaConvert, Rekognition, Transcribe, Translate | Upload → HLS → safety check → subtitles (any spoken language, versioned) → ClipSensei's draft; re-process on demand |
 | ClipSensei | Amazon Bedrock, Claude Haiku 4.5 via an EU inference profile | Drafts lessons, notes and lesson plans, checks subtitle lines, translates what Translate can't, marks answers (also live), writes grading verdicts and instructor summaries |
@@ -344,7 +344,6 @@ This version is deliberately scoped:
 - **Demo navigation:** one account can switch between Instructor and Learner to show every journey.
 - **Live Dojo needs notes up front:** questions are drafted from pasted notes, not yet from what's said during the class (next on the roadmap).
 - **Video URLs aren't signed yet:** sign-in protects the app, but not the stream URLs themselves (signed cookies are next on the roadmap).
-- **No custom domain yet;** the site runs on its CloudFront address.
 
 ## Roadmap
 
@@ -357,7 +356,7 @@ This version is deliberately scoped:
 - [ ] **ClipSensei sees the frames,** not just the words, and a measurement set that scores its drafts against real teachers' plans
 - [ ] **Learners' own sign-in** and course invite links
 - [ ] **Protect the videos:** CloudFront signed cookies after sign-in, then AES-128 encrypted HLS
-- [ ] **Custom domain** with Route 53 and ACM
+- [x] **Custom domain:** streamdojo.cloudclub.io (Route 53 subdomain delegated from the cloudclub.io account, ACM certificate in us-east-1, TLS 1.2+)
 - [ ] **Disaster recovery:** S3 cross-region replication, AWS Backup, a tested recovery runbook
 - [ ] **Optimizations:** S3 lifecycle rules, Bedrock prompt caching, Lambda Power Tuning
 - [ ] **Multi-tenancy:** a separate space per instructor or school
