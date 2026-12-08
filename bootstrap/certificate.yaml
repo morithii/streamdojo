@@ -1,0 +1,37 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  StreamDojo - the TLS certificate for the custom domain. CloudFront only accepts certificates from
+  us-east-1, so this small stack is deployed there, once, separately from the main stack (eu-west-2).
+  DNS validation: ACM writes its validation record into the hosted zone and renews the certificate on its own.
+
+# Deploy (once):
+#   aws cloudformation deploy --region us-east-1 --stack-name streamdojo-certificate \
+#     --template-file bootstrap/certificate.yaml \
+#     --parameter-overrides DomainName=streamdojo.cloudclub.io HostedZoneId=<zone id>
+# Then copy the CertificateArn output into the GitHub variable SITE_CERTIFICATE_ARN.
+
+Parameters:
+  DomainName:
+    Type: String
+    Description: The site's custom domain, e.g. streamdojo.cloudclub.io
+  HostedZoneId:
+    Type: AWS::Route53::HostedZone::Id
+    Description: The Route 53 hosted zone that holds DomainName (validation record goes here)
+
+Resources:
+  SiteCertificate:
+    Type: AWS::CertificateManager::Certificate
+    Properties:
+      DomainName: !Ref DomainName
+      ValidationMethod: DNS
+      DomainValidationOptions:
+        - DomainName: !Ref DomainName
+          HostedZoneId: !Ref HostedZoneId     # CloudFormation adds the validation record and waits for ACM
+      Tags:
+        - Key: Project
+          Value: StreamDojo
+
+Outputs:
+  CertificateArn:
+    Description: Put this in the GitHub variable SITE_CERTIFICATE_ARN
+    Value: !Ref SiteCertificate

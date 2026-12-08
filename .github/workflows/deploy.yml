@@ -94,6 +94,8 @@ jobs:
     permissions:
       contents: read
       id-token: write       # lets this job request a GitHub OIDC token for AWS
+    outputs:
+      site_url: ${{ steps.publish.outputs.site_url }}   # the address the DAST scan checks
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -119,9 +121,11 @@ jobs:
           --no-confirm-changeset
           --no-fail-on-empty-changeset
           --role-arn ${{ secrets.AWS_CFN_EXEC_ROLE_ARN }}
-          --parameter-overrides "Environment=dev AlertEmail=${{ secrets.ALERT_EMAIL }} EducatorEmailFrom=${{ secrets.EDUCATOR_EMAIL_FROM }}"
+          --parameter-overrides "Environment=dev AlertEmail=${{ secrets.ALERT_EMAIL }} EducatorEmailFrom=${{ secrets.EDUCATOR_EMAIL_FROM }}
+          DomainName=\"${{ vars.SITE_DOMAIN }}\" CertificateArn=\"${{ vars.SITE_CERTIFICATE_ARN }}\" HostedZoneId=\"${{ vars.SITE_HOSTED_ZONE_ID }}\""
 
       - name: Publish website
+        id: publish
         # Read the stack outputs, write web/config.json (sign-in settings, no secrets),
         # upload the site and clear CloudFront's cache so everyone gets the new version
         run: |
@@ -148,6 +152,7 @@ jobs:
             --exclude "*.html" --exclude "*.js" --exclude "*.mjs" --exclude "*.css" --exclude "*.json" \
             --cache-control "public, max-age=86400"
           aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION" --paths "/*"
+          echo "site_url=$(output SiteUrl)" >> "$GITHUB_OUTPUT"      # the custom domain once it's set up
 
   # ---- DAST: scan the LIVE site after each deploy (missing security headers, cookie and redirect problems) ----
   # Report only for now: it never fails the run. The report is attached to the run as "zap-report".
@@ -160,7 +165,7 @@ jobs:
       - name: OWASP ZAP baseline scan (passive - no attacks, safe against the live site)
         uses: zaproxy/action-baseline@7c4deb10e6261301961c86d65d54a516394f9aed # v0.14.0
         with:
-          target: https://d3o2fyzv0kkngb.cloudfront.net/
+          target: ${{ needs.deploy.outputs.site_url }}/
           allow_issue_writing: false    # don't open GitHub issues; read the report instead
           fail_action: false
           artifact_name: zap-report

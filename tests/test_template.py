@@ -159,8 +159,9 @@ def test_api_responses_are_never_cached_by_cloudfront():
 
 def test_browser_uploads_allowed_only_from_our_site():
     cors = load_template()["Resources"]["UploadBucket"]["Properties"]["CorsConfiguration"]["CorsRules"][0]
-    assert cors["AllowedMethods"] == ["POST"] and len(cors["AllowedOrigins"]) == 2
+    assert cors["AllowedMethods"] == ["POST"] and len(cors["AllowedOrigins"]) == 3
     assert "SiteDistribution.DomainName" in str(cors["AllowedOrigins"][1])
+    assert "HasDomain" in str(cors["AllowedOrigins"][2])                # the custom domain, only when set up
     assert "*" not in str(cors["AllowedOrigins"])                     # never "any website"
 
 def test_every_alarm_emails_the_alerts_topic():
@@ -303,3 +304,18 @@ def test_every_cloudfront_path_sends_streamdojos_security_headers():
         assert rule in csp
     assert "unsafe-inline" not in csp and "unsafe-eval" not in csp
     assert headers["StrictTransportSecurity"]["AccessControlMaxAgeSec"] >= 31536000
+
+
+def test_the_custom_domain_is_optional_and_tls12_when_used():
+    # Empty DomainName/CertificateArn = the *.cloudfront.net address; set = the domain with TLS 1.2+, a DNS alias
+    # (only when the hosted zone is given), and Cognito + S3 uploads accepting the domain too.
+    t = load_template()
+    assert t["Parameters"]["DomainName"]["Default"] == "" and t["Parameters"]["CertificateArn"]["Default"] == ""
+    cfg = t["Resources"]["SiteDistribution"]["Properties"]["DistributionConfig"]
+    with_domain, without = cfg["ViewerCertificate"]["Fn::If"][1:]
+    assert with_domain["MinimumProtocolVersion"] == "TLSv1.2_2021" and with_domain["SslSupportMethod"] == "sni-only"
+    assert without == {"CloudFrontDefaultCertificate": True}
+    for record in ("SiteDnsRecord", "SiteDnsRecordIpv6"):
+        assert t["Resources"][record]["Condition"] == "HasDnsZone"
+    callbacks = str(t["Resources"]["UserPoolClient"]["Properties"]["CallbackURLs"])
+    assert "DomainName" in callbacks

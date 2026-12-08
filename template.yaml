@@ -43,6 +43,19 @@ Parameters:
     Type: String
     Default: http://localhost:8080
     Description: Where the web app runs; Cognito only redirects back to this address after sign-in
+  # Custom domain (e.g. streamdojo.cloudclub.io). All three empty = the site stays on its *.cloudfront.net address.
+  DomainName:
+    Type: String
+    Default: ""
+    Description: Custom domain for the whole site, API and video, e.g. streamdojo.cloudclub.io (empty = none)
+  CertificateArn:
+    Type: String
+    Default: ""
+    Description: ACM certificate for DomainName - it MUST be in us-east-1 (CloudFront's rule). Made by bootstrap/certificate.yaml
+  HostedZoneId:
+    Type: String
+    Default: ""
+    Description: Route 53 hosted zone that holds DomainName, so the stack writes the DNS record (empty = add it yourself)
   GenerationModelId:
     Type: String
     Default: eu.anthropic.claude-haiku-4-5-20251001-v1:0
@@ -59,6 +72,8 @@ Conditions:
   HasAlertEmail: !Not [!Equals [!Ref AlertEmail, ""]]
   HasEducatorEmail: !Not [!Equals [!Ref EducatorEmailFrom, ""]]
   IsDev: !Equals [!Ref Environment, dev]
+  HasDomain: !And [!Not [!Equals [!Ref DomainName, ""]], !Not [!Equals [!Ref CertificateArn, ""]]]
+  HasDnsZone: !And [!Condition HasDomain, !Not [!Equals [!Ref HostedZoneId, ""]]]
 
 # -----------------------------------------------------------------------------
 # Globals: defaults applied to every Lambda function and API we add later,
@@ -147,8 +162,10 @@ Resources:
       AllowedOAuthScopes: [openid, email, profile]
       SupportedIdentityProviders: [COGNITO]
       # Sign-in may only return to local development or our CloudFront site (Step 15)
-      CallbackURLs: [!Sub "${FrontendUrl}/", !Sub "https://${SiteDistribution.DomainName}/"]
-      LogoutURLs: [!Sub "${FrontendUrl}/", !Sub "https://${SiteDistribution.DomainName}/"]
+      CallbackURLs: [!Sub "${FrontendUrl}/", !Sub "https://${SiteDistribution.DomainName}/",
+                     !If [HasDomain, !Sub "https://${DomainName}/", !Ref AWS::NoValue]]
+      LogoutURLs: [!Sub "${FrontendUrl}/", !Sub "https://${SiteDistribution.DomainName}/",
+                   !If [HasDomain, !Sub "https://${DomainName}/", !Ref AWS::NoValue]]
       # USER_PASSWORD_AUTH lets us get a token from the CLI for testing - dev only
       ExplicitAuthFlows: !If
         - IsDev
@@ -361,7 +378,8 @@ Resources:
       CorsConfiguration:
         CorsRules:
           # Only our web app may upload from a browser: local development, and the CloudFront site (Step 17)
-          - AllowedOrigins: [!Ref FrontendUrl, !Sub "https://${SiteDistribution.DomainName}"]
+          - AllowedOrigins: [!Ref FrontendUrl, !Sub "https://${SiteDistribution.DomainName}",
+                             !If [HasDomain, !Sub "https://${DomainName}", !Ref AWS::NoValue]]
             AllowedMethods: [POST]
             AllowedHeaders: ["*"]
             MaxAge: 3000
@@ -1365,6 +1383,28 @@ Resources:
               Value: camera=(), geolocation=(), payment=(), usb=(), microphone=(self)
               Override: true
 
+  # The custom domain's DNS: an alias from the domain to CloudFront (IPv4 and IPv6). Only when the hosted zone is given.
+  SiteDnsRecord:
+    Type: AWS::Route53::RecordSet
+    Condition: HasDnsZone
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Ref DomainName
+      Type: A
+      AliasTarget:
+        DNSName: !GetAtt SiteDistribution.DomainName
+        HostedZoneId: Z2FDTNDATAQYW2          # the fixed hosted-zone ID every CloudFront alias uses
+  SiteDnsRecordIpv6:
+    Type: AWS::Route53::RecordSet
+    Condition: HasDnsZone
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Ref DomainName
+      Type: AAAA
+      AliasTarget:
+        DNSName: !GetAtt SiteDistribution.DomainName
+        HostedZoneId: Z2FDTNDATAQYW2
+
   SiteDistribution:
     Type: AWS::CloudFront::Distribution
     Properties:
@@ -1375,6 +1415,15 @@ Resources:
         HttpVersion: http2and3
         IPV6Enabled: true
         PriceClass: PriceClass_100          # Europe + North America edges only: cheapest
+        # Custom domain: CloudFront answers for it with the ACM certificate, TLS 1.2 or newer only.
+        # Without one, the *.cloudfront.net address and certificate are used.
+        Aliases: !If [HasDomain, [!Ref DomainName], !Ref AWS::NoValue]
+        ViewerCertificate: !If
+          - HasDomain
+          - AcmCertificateArn: !Ref CertificateArn
+            SslSupportMethod: sni-only
+            MinimumProtocolVersion: TLSv1.2_2021
+          - CloudFrontDefaultCertificate: true
         Origins:
           - Id: site
             DomainName: !GetAtt SiteBucket.RegionalDomainName
@@ -2288,7 +2337,7 @@ Outputs:
     Value: !Ref ProcessVideoStateMachine
   SiteUrl:
     Description: The StreamDojo website (open this in a browser)
-    Value: !Sub https://${SiteDistribution.DomainName}
+    Value: !If [HasDomain, !Sub "https://${DomainName}", !Sub "https://${SiteDistribution.DomainName}"]
   SiteBucketName:
     Description: Bucket the pipeline uploads the website to
     Value: !Ref SiteBucket
