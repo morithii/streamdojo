@@ -5,7 +5,7 @@
 #
 #   checks ───┐
 #             ├─> deploy (OIDC) ─> dast (OWASP ZAP baseline, report only)
-#   security ─┘   Gitleaks (secrets) · Bandit (Python) · Checkov (template.yaml) · pip-audit (packages)
+#   security ─┘   Gitleaks (secrets) · Bandit (Python) · Checkov (template.yaml) · pip-audit (packages) · SBOM
 #   CodeQL (Python + JavaScript code scanning) runs separately: GitHub's "default setup".
 #
 #   Every action is pinned to a full commit SHA (a moved tag can't change what runs); Dependabot keeps them current.
@@ -76,6 +76,16 @@ jobs:
       - name: Dependencies - pip-audit, security scanners (report only)
         continue-on-error: true
         run: pip-audit -r requirements-security.txt
+      # SBOM: the "ingredients list" of everything in the repository (packages, actions, versions), in the
+      # SPDX standard. Attached to every run as "streamdojo-sbom", so a new vulnerability can be checked against
+      # exactly what was shipped.
+      - name: SBOM - list every component (SPDX)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: .
+          format: spdx-json
+          artifact-name: streamdojo-sbom.spdx.json
+          upload-release-assets: false
 
   deploy:
     needs: [checks, security]       # nothing reaches AWS unless the tests AND the security scans pass

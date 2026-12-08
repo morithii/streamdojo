@@ -1,3 +1,5 @@
+// SUPERSEDED: the user-journeys diagram is now drawn by user_journeys.py (python docs/architecture/user_journeys.py).
+// This Graphviz version is kept for reference only and no longer matches the app.
 // Re-generate:  dot -Tpng -Gdpi=150 docs/architecture/user-journeys.dot -o docs/architecture/streamdojo-user-journeys.png
 // StreamDojo user journeys: one swimlane per role, steps left to right, AWS services under each step
 digraph journeys {

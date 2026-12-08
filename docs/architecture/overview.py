@@ -27,18 +27,18 @@ data = {"color": "#7a7a7a", "penwidth": "2"}     # reads / writes
 
 with Diagram("StreamDojo - how it fits together", filename=str(OUT), show=False, direction="LR",
              graph_attr=graph, node_attr=node, outformat="png"):
-    people = Users("Creators · Educators\nLearners")
+    people = Users("Instructors · Learners")
 
     with Cluster("1. Front door", graph_attr={**box, "bgcolor": "#eef9f8"}):
         cognito = Cognito("Cognito\nsign in + roles")
         cdn = CloudFront("CloudFront\nwebsite · API · video\n(HTTPS)")
 
     with Cluster("2. Do things", graph_attr={**box, "bgcolor": "#fdf6ec"}):
-        api = APIGateway("API Gateway\n+ 7 Lambda functions")
-        pipeline = StepFunctions("Upload pipeline\nStep Functions:\nconvert · subtitles · translate")
+        api = APIGateway("API Gateway + Lambda\npractice · review · insights\nLive Dojo")
+        pipeline = StepFunctions("Upload pipeline\nStep Functions: convert\nsafety · subtitles · translate")
 
     with Cluster("3. Think", graph_attr={**box, "bgcolor": "#f3effb"}):
-        sensei = Bedrock("ClipSensei\nBedrock (Claude)\ndrafts + marks")
+        sensei = Bedrock("ClipSensei\nBedrock (Claude)\ndrafts lessons + plans\nmarks answers (also live)")
 
     with Cluster("4. Tell people", graph_attr={**box, "bgcolor": "#fdf0f4"}):
         bus = Eventbridge("EventBridge\nevents -> bell")
@@ -52,7 +52,7 @@ with Diagram("StreamDojo - how it fits together", filename=str(OUT), show=False,
     cdn >> Edge(label="/api", **web) >> api
     cdn >> Edge(label="stream video", **web) >> s3
     people >> Edge(label="upload video\n(straight to S3)", **pipe) >> pipeline
-    pipeline >> Edge(label="HLS + 5 languages", **pipe) >> s3
+    pipeline >> Edge(label="HD video + subtitles", **pipe) >> s3
     pipeline >> Edge(label="draft questions", **ai) >> sensei
     api >> Edge(label="mark answers", **ai) >> sensei
     api >> Edge(label="read / write", **data) >> db
