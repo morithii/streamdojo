@@ -152,11 +152,42 @@ Live answers never touch dojo points, belts or reviews, and every session delete
 
 ## Architecture
 
-![StreamDojo reference architecture on AWS: edge and identity, application, data and AI, video pipeline, operations and notifications, with numbered steps](docs/architecture/streamdojo-architecture.png)
+![StreamDojo overview: instructors and learners sign in through one Cognito user pool, then CloudFront routes the site, the API and the video; the API runs on Lambda with DynamoDB and ClipSensei on Amazon Bedrock](docs/architecture/streamdojo-1-overview-v4.png)
+
+**How it works** (numbers match the badges on the diagram):
+
+**Path A · Requests** (steps 1–7, solid lines)
+
+1. **Open the site:** the browser looks up `streamdojo.cloudclub.io` in Route 53, which points it at CloudFront (TLS 1.2+ via ACM, security headers on every response). CloudFront serves the website (`/`) and the video (`/media/*`) from private S3 buckets through Origin Access Control.
+2. **Sign in:** the site sends instructors and learners to the same Cognito user pool's Hosted UI, straight from the browser. Cognito returns an authorization code, which the browser exchanges for tokens using PKCE. The group they're in, Instructors or Learners, decides what the API lets them do, in the app and in Live Dojo.
+3. **`/api/*` + token:** every API call carries the token, and CloudFront sends it to API Gateway.
+4. **Validate JWT:** API Gateway's Cognito authorizer checks the token's signature against Cognito's published signing keys and rejects any request without a valid token before code runs.
+5. **Invoke:** Lambda functions handle the catalogue, practice, marking, instructor review, insights and Live Dojo. Functions with role-specific actions check the caller's Cognito group (Instructors or Learners) first: Cognito says who you are, the function decides what you may do.
+6. **Read / write:** lessons, attempts, schedules and belts live in the app table. The answer keys live in a separate, IAM-isolated table that only the five functions that need them can read, so learner-facing functions have no permission to read them.
+7. **Mark answers:** ClipSensei (Amazon Bedrock, EU inference profile) marks each answer against the instructor's key ideas.
+
+**Path B · Upload and drafting** (step 8 is a direct HTTPS upload; steps 9–11 are asynchronous, dashed lines)
+
+8. **Upload:** the instructor's browser asks the API for a presigned POST (the videos function signs it), then uploads the video straight to S3 with it, so large files never pass through Lambda or API Gateway.
+9. **Start:** the S3 *Object Created* event starts a Step Functions run. It moderates the video (Rekognition), transcodes it to HLS (MediaConvert), creates subtitles (Transcribe) and translates them (Translate), writing the results to the processed-media bucket and the lesson's status to DynamoDB.
+10. **Draft questions:** a Lambda asks ClipSensei to draft the questions, key ideas and lesson plan.
+11. **Draft ready:** an event on StreamDojo's custom EventBridge bus triggers the Notify Lambda, which emails the instructor (SES) and rings the in-app bell. The API functions publish their lesson events to the same bus.
+
+Arrows without a number (DNS alias, lesson status, API events, video output) support one of the numbered steps. The *Security, observability & cost* box applies to every component rather than being a step.
 
 **[Open the interactive version](https://claude.ai/artifact/A5Y4noaHKmHAB327KCBaUg)**: click any numbered box to zoom into that layer (edge and identity, API, video pipeline, ClipSensei, events, data, DevSecOps and Live Dojo), each with its own numbered walk-through. The same page is in [`docs/architecture/streamdojo-architecture.html`](docs/architecture/streamdojo-architecture.html).
 
-Every diagram is drawn as code with the official AWS icons ([`docs/architecture/aws_diagrams.py`](docs/architecture/aws_diagrams.py)), so it changes in the same commit as the architecture.
+### Video pipeline
+
+![StreamDojo video pipeline: an S3 upload triggers a Step Functions run through Rekognition moderation, MediaConvert HLS, Transcribe, Translate and a ClipSensei draft, then notifies the instructor](docs/architecture/streamdojo-2-pipeline.png)
+
+One upload starts one Step Functions run: a **safety check** (Rekognition), **HLS** in 360p/720p/1080p (MediaConvert), **subtitles** in the spoken language (Transcribe, language detected automatically) and **translations** into the other four languages (Translate), then **ClipSensei's draft** of the questions, key ideas and lesson plan. Each step writes the lesson's status to DynamoDB so the instructor sees live progress; when the draft is ready an EventBridge event notifies them. Upload events that can't start the pipeline after three retries wait in an SQS dead-letter queue.
+
+### Events and operations
+
+![StreamDojo events and operations: an EventBridge bus feeds the Notify Lambda (SES email, in-app bell) and the Cleanup Lambda (S3, DynamoDB, CloudFront invalidation); CloudWatch alarms and AWS Budgets alert by email through a KMS-encrypted SNS topic](docs/architecture/streamdojo-3-operations.png)
+
+Lesson events (draft ready, published, practice completed, belt awarded, deleted) go through one EventBridge bus, so new features subscribe without touching the code that raises them. Failed deliveries are kept in dead-letter queues, never lost. CloudWatch alarms and AWS Budgets email the on-call address through a KMS-encrypted SNS topic.
 
 | Layer | AWS services | Role |
 |---|---|---|
@@ -169,6 +200,8 @@ Every diagram is drawn as code with the official AWS icons ([`docs/architecture/
 
 The data model, every access pattern and the trade-offs are in [`docs/data-model.md`](docs/data-model.md).
 
+The static diagrams are one editable [draw.io](https://www.drawio.com) file, [`docs/architecture/streamdojo.drawio`](docs/architecture/streamdojo.drawio) (four pages, official AWS icons). The interactive page and the older diagrams are generated from code in [`docs/architecture/aws_diagrams.py`](docs/architecture/aws_diagrams.py).
+
 ## Design decisions
 
 | Decision | Why | Alternative rejected |
@@ -176,7 +209,7 @@ The data model, every access pattern and the trade-offs are in [`docs/data-model
 | **Serverless throughout** | Almost no cost when idle; scales with a class; nothing to patch | Containers on ECS: always-on cost for a spiky workload |
 | **Step Functions for the pipeline** | Every stage is visible, retried and timed; the safety check runs while the video transcodes, and translations run in parallel | Chained Lambdas: harder to retry and to show progress |
 | **Direct uploads to S3** | Videos up to 2 GB never touch Lambda or API Gateway | Upload through the API: payload limits and extra cost |
-| **One CloudFront address** | No CORS, one certificate, and S3 stays private behind Origin Access Control | Separate domains for site, API and media |
+| **One CloudFront address** | No CORS between the site, API and video (only the direct S3 upload needs a CORS rule), one certificate, and S3 stays private behind Origin Access Control | Separate domains for site, API and media |
 | **Answer keys in their own table** | IAM, not application code, keeps answers from learners | One table: IAM can't restrict by sort key |
 | **Claude Haiku 4.5, EU inference profile** | Fast and cheap enough to mark every answer; requests stay in the EU | A larger model: slower and several times the cost per answer |
 | **Evidence-checked marking** | A mark only counts if its quoted evidence is really in the answer | Trusting the model's verdict: invented evidence goes unnoticed |
@@ -200,9 +233,9 @@ The data model, every access pattern and the trade-offs are in [`docs/data-model
 
 ## DevSecOps pipeline
 
-![DevSecOps pipeline: GitHub repository protections, checks and security jobs gating an OIDC deploy to AWS, then a DAST scan of the live site](docs/architecture/streamdojo-devsecops.png)
+![DevSecOps pipeline: the checks and security jobs must both pass before an OIDC deploy to AWS, then OWASP ZAP scans the live site](docs/architecture/streamdojo-4-cicd.png)
 
-Security is part of every push, not a review at the end. **Nothing reaches AWS unless the tests and every security scan pass.**
+Security is part of every push, not a review at the end. **Nothing reaches AWS unless the tests and every pre-deploy security scan pass;** OWASP ZAP then scans the live site after each deploy.
 
 | Practice | Tool | What it catches | When |
 |---|---|---|---|
