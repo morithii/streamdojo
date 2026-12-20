@@ -74,7 +74,7 @@ ClipSensei does the time-consuming work (writing questions, marking, scheduling 
 
 ## Who it's for
 
-StreamDojo is bought by **an instructor or training provider**, such as someone running a cloud bootcamp or a school, and used by **their learners**.
+StreamDojo is bought by **an instructor or training provider**, such as someone running an online course or a school, and used by **their learners**.
 
 | Role | Who that is | What they do |
 |---|---|---|
@@ -401,7 +401,7 @@ This version is deliberately scoped:
 
 <div align="center">
 
-Built by [@morithii](https://github.com/morithii) as the capstone project of a cloud career bootcamp.<br>
+Built by [@morithii](https://github.com/morithii).<br>
 Questions and feedback are welcome through [GitHub issues](https://github.com/morithii/streamdojo/issues).
 
 </div>
