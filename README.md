@@ -181,13 +181,33 @@ Arrows without a number (DNS alias, lesson status, API events, video output) sup
 
 ![StreamDojo video pipeline: an S3 upload triggers a Step Functions run through Rekognition moderation, MediaConvert HLS, Transcribe, Translate and a ClipSensei draft, then notifies the instructor](docs/architecture/streamdojo-2-pipeline.png)
 
-One upload starts one Step Functions run: a **safety check** (Rekognition), **HLS** in 360p/720p/1080p (MediaConvert), **subtitles** in the spoken language (Transcribe, language detected automatically) and **translations** into the other four languages (Translate), then **ClipSensei's draft** of the questions, key ideas and lesson plan. Each step writes the lesson's status to DynamoDB so the instructor sees live progress; when the draft is ready an EventBridge event notifies them. Upload events that can't start the pipeline after three retries wait in an SQS dead-letter queue.
+**How it works** (numbers match the badges):
+
+1. **Upload:** the instructor's browser sends the video straight to the private uploads bucket with a presigned POST.
+2. **Start run:** S3's *Object Created* event, on the default EventBridge bus, starts one Step Functions run. Its first step starts a Rekognition safety check that runs in the background. An event that can't start the pipeline after three retries waits in an SQS dead-letter queue, and a duplicate event is skipped by a conditional write.
+3. **Transcode:** MediaConvert creates adaptive HLS (360p, 720p, 1080p), an audio track and a thumbnail. The instructor sees the transcode percentage live.
+4. **Subtitles:** Transcribe detects the spoken language and uses the instructor's custom vocabulary; a Lambda cleans the transcript and publishes subtitles in that language.
+5. **Translate:** a Map state translates the subtitles into the other four languages, up to five at once. Amazon Bedrock handles any language Amazon Translate doesn't support.
+6. **Check:** the safety result is recorded, and any flagged moments wait for the instructor to confirm before publishing.
+7. **Draft:** a Lambda asks ClipSensei to draft the questions, key ideas and lesson plan.
+8. **Draft ready:** an event on the custom EventBridge bus tells the Notify Lambda to email the instructor and ring the in-app bell (see events and operations).
+
+Every step writes the lesson's status to DynamoDB, and the outputs (HLS, audio, VTT subtitles, transcript) land in the processed-media bucket. The instructor can reprocess a lesson (redraft, or re-transcribe after fixing subtitles), which re-enters the same state machine and skips the steps it doesn't need. Only a failed transcode fails the run and raises an alarm; a failed subtitle, translation or draft step keeps the lesson and lets the instructor retry.
 
 ### Events and operations
 
 ![StreamDojo events and operations: an EventBridge bus feeds the Notify Lambda (SES email, in-app bell) and the Cleanup Lambda (S3, DynamoDB, CloudFront invalidation); CloudWatch alarms and AWS Budgets alert by email through a KMS-encrypted SNS topic](docs/architecture/streamdojo-3-operations.png)
 
-Lesson events (draft ready, published, practice completed, belt awarded, deleted) go through one EventBridge bus, so new features subscribe without touching the code that raises them. Failed deliveries are kept in dead-letter queues, never lost. CloudWatch alarms and AWS Budgets email the on-call address through a KMS-encrypted SNS topic.
+**How it works** (numbers match the badges):
+
+1. **API events:** the videos, instructor and marking functions publish *published*, *rejected*, *practice completed*, *belt awarded* and *deleted* events to StreamDojo's custom EventBridge bus.
+2. **Draft ready:** the pipeline's draft-lesson function publishes *draft ready* to the same bus.
+3. **Notify:** one rule sends all six event types to the Notify Lambda, which looks up who to tell in Cognito, adds an in-app bell item for each person in DynamoDB, and emails instructors through SES.
+4. **Clean up:** a second rule sends *deleted* events to the Cleanup Lambda, which removes the lesson's rows from both tables, its files from both buckets, and its cached copies from CloudFront.
+5. **Alarm:** CloudWatch alarms (failed pipeline runs, dead-letter messages, API 5xx errors, Lambda errors, Bedrock throttling) publish to an SNS topic encrypted with a customer-managed KMS key, which emails the on-call address.
+6. **Cost alert:** AWS Budgets emails at 80% of actual and 100% of forecast monthly spend.
+
+Events that can't be delivered after retries wait in a dead-letter queue per rule, never lost. Because features react to events instead of calling each other, a new reaction (a stats update, a Slack message) is one more rule, with no change to the code that raised the event.
 
 | Layer | AWS services | Role |
 |---|---|---|
@@ -236,6 +256,18 @@ The static diagrams are one editable [draw.io](https://www.drawio.com) file, [`d
 ![DevSecOps pipeline: the checks and security jobs must both pass before an OIDC deploy to AWS, then OWASP ZAP scans the live site](docs/architecture/streamdojo-4-cicd.png)
 
 Security is part of every push, not a review at the end. **Nothing reaches AWS unless the tests and every pre-deploy security scan pass;** OWASP ZAP then scans the live site after each deploy.
+
+**How it works** (numbers match the badges):
+
+1. **Push** to `main`.
+2. **Two jobs run in parallel:** (2a) *checks*, with `cfn-lint` and 294 unit tests, and (2b) *security*, with Gitleaks, Bandit, Checkov, pip-audit and an SBOM.
+3. **Both must pass** before the *deploy* job starts.
+4. **Assume role (OIDC):** the deploy job gets short-lived credentials for a GitHub deploy role that trusts only this repository's `main` branch. No AWS keys are stored.
+5. **`sam deploy`:** CloudFormation updates the `streamdojo-dev` stack using its own, separate execution role.
+6. **Publish site:** the website is copied to S3 and CloudFront's cache is invalidated.
+7. **Scan live site:** the *dast* job runs an OWASP ZAP baseline scan against the live site.
+
+Branch protection, push protection, CodeQL and Dependabot are always on in GitHub. Pull requests run *checks* and *security* with no AWS access.
 
 | Practice | Tool | What it catches | When |
 |---|---|---|---|
