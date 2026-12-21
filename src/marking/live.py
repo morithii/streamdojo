@@ -17,24 +17,33 @@ Routes (served by the marking function):
   PUT  /live/{code}/questions       instructor: save the questions                   {questions}
   POST /live/{code}/control         instructor: ask / close / end / share             {action, index, share}
   POST /live/{code}/answer          learner: answer the current question             {index, answer}
+  POST /live/{code}/ask             learner: type a question for the instructor      {text}
+  (Listening along, suggestions and the class quiz are the instructor-only listen function: see listen.py)
 
 Data (single table, everything expires 3 days after the session started)
   LIVE#code / SESSION               host, title, status LOBBY|QUESTION|REVIEW|ENDED, current question, timing
   LIVE#code / Q#01..                question, key ideas (pointId, text), model answer, seconds
   LIVE#code / PLAYER#sub            name, live score
   LIVE#code / ANSWER#01#sub         the answer, ClipSensei's marks, stars, live points (one per question)
+  LIVE#code / SUGG#time#n           a question ClipSensei suggested while listening: NEW|ASKED|SAVED|SKIPPED
+  LIVE#code / STUDQ#time#id         a question a learner typed (the fallback when nobody asks it aloud)
+  LIVE#code / QUIZDRAFT             the class quiz ClipSensei built, before the instructor publishes it
+  LIVETX#code / time#n              what was said (a separate partition: polling never reads the transcript)
 
 Polling, not WebSockets: screens ask every few seconds. With 10-20 learners that is fast enough and far simpler.
 A learner's poll reads only what it needs (session, current question, their own answer), never everyone's answers.
 """
 import json
 import random
+import uuid
 from datetime import timedelta
 
 from boto3.dynamodb.conditions import Key
 
 CODE_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"      # no 0/O or 1/I: easy to read off a projector
-MAX_QUESTIONS, MAX_NOTES = 10, 40_000
+MAX_QUESTIONS, MAX_NOTES = 10, 40_000                  # per ClipSensei draft
+MAX_SESSION_QUESTIONS = 30                              # a whole class, with questions added while listening
+MAX_TYPED_QUESTIONS, MAX_TYPED_CHARS = 5, 300           # per learner per session: a fallback, not a chat room
 SECONDS = (60, 90, 120)
 GRACE_SECONDS = 5                                       # a learner who pressed Send on the buzzer still counts
 EXPIRES_DAYS = 3
@@ -64,10 +73,10 @@ def _text(value, limit):
     return value.strip()[:limit] if isinstance(value, str) else ""
 
 
-def clean_questions(questions):
+def clean_questions(questions, limit=MAX_QUESTIONS):
     """(questions, error) - what the instructor saved (or ClipSensei drafted), in the stored shape."""
-    if not isinstance(questions, list) or len(questions) > MAX_QUESTIONS:
-        return None, f"Up to {MAX_QUESTIONS} questions"
+    if not isinstance(questions, list) or len(questions) > limit:
+        return None, f"Up to {limit} questions"
     cleaned = []
     for q in questions:
         q = q if isinstance(q, dict) else {}
@@ -156,7 +165,7 @@ class Live:
             return error
         if session["status"] == "QUESTION":
             return self.m.response(409, {"message": "Close the current question before changing the questions"})
-        questions, problem = clean_questions(body.get("questions"))
+        questions, problem = clean_questions(body.get("questions"), MAX_SESSION_QUESTIONS)
         if problem:
             return self.m.response(400, {"message": problem})
         self._store_questions(code, session, questions)
@@ -355,6 +364,22 @@ class Live:
                 raise                                     # anything else: retried by the client, the PENDING item stays
         return self.m.response(200, self._mine(self._get(code, answer_sk), question, session))
 
+    def ask(self, code, user_id, name, body, now):
+        """A learner types a question - the fallback for when they can't (or won't) ask it aloud on the call.
+        It goes to the instructor's screen and into the class quiz; nobody else in the class sees it."""
+        code, session = self._session(code)
+        if not session or session["status"] == "ENDED":
+            return self.m.response(404, {"message": "This session has ended"})
+        text = _text(body.get("text"), MAX_TYPED_CHARS)
+        if len(text) < 5:
+            return self.m.response(400, {"message": "Write your question first"})
+        mine = [i for i in self._query(code, "STUDQ#") if i.get("learnerSub") == user_id]
+        if len(mine) >= MAX_TYPED_QUESTIONS:
+            return self.m.response(429, {"message": f"You've sent {MAX_TYPED_QUESTIONS} questions - ask the rest on the call"})
+        self._put({"PK": f"LIVE#{code}", "SK": f"STUDQ#{self.m.iso(now)}#{uuid.uuid4().hex[:8]}", "learnerSub": user_id, "name": name,
+                   "text": text, "status": "NEW", "askedAt": self.m.iso(now), "expiresAt": self._expires(session)})
+        return self.m.response(201, {"message": "Sent to your instructor"})
+
     @staticmethod
     def _mine(answer, question, session):
         """A learner's own result. The model answer only once the instructor has closed the question (or moved on),
@@ -376,13 +401,14 @@ class Live:
                 "serverNow": self.m.iso(now), "endsAt": session.get("endsAt"), "share": bool(session.get("share")),
                 "speedBonus": bool(session.get("speedBonus"))}
         if session["hostId"] == user_id:
+            base.update(quizId=session.get("quizId"), lastSuggestedAt=session.get("lastSuggestedAt"))
             return self.m.response(200, {**base, **self._host_view(code, current, round_no)})
         question = self._get(code, self._q(current)) if current and status in ("QUESTION", "REVIEW") else None
         mine = self._get(code, f"ANSWER#{round_no:04d}#{user_id}") if question else None
         me = self._get(code, f"PLAYER#{user_id}")
         view = {**base, "isHost": False, "joined": bool(me), "myScore": int(me["score"]) if me else 0,
                 "question": {"index": current, "text": question["question"], "seconds": int(question["seconds"])} if question else None,
-                "mine": self._mine(mine, question, session) if mine else None}
+                "mine": self._mine(mine, question, session) if mine else None, "quizId": session.get("quizId")}
         if session.get("share"):                          # only ever when the instructor chooses - also after the end
             view["leaderboard"] = self._leaderboard(self._query(code, "PLAYER#"))
         return self.m.response(200, view)
@@ -424,4 +450,14 @@ class Live:
                              "needsReview": bool(a.get("needsReview")), "overridden": bool(a.get("overridden")),
                              "feedback": a.get("feedback", ""), "pointResults": a.get("pointResults") or []}
                             for a in sorted(answers, key=lambda a: a["answeredAt"])],
-                "leaderboard": self._leaderboard(players)}
+                "leaderboard": self._leaderboard(players),
+                # Listening along: ClipSensei's suggestions and the learners' typed questions, newest first
+                "suggestions": [{"id": s["SK"], "kind": s.get("kind", "topic"), "question": s["question"],
+                                 "essentialPoints": s.get("essentialPoints") or [], "modelAnswer": s.get("modelAnswer", ""),
+                                 "seconds": int(s.get("seconds") or 90), "answeredInClass": bool(s.get("answeredInClass", True)),
+                                 "status": s.get("status", "NEW")}
+                                for s in sorted((i for i in items if i["SK"].startswith("SUGG#")), key=lambda i: i["SK"], reverse=True)],
+                "typedQuestions": [{"id": s["SK"], "name": s.get("name") or "Learner", "text": s["text"], "status": s.get("status", "NEW")}
+                                   for s in sorted((i for i in items if i["SK"].startswith("STUDQ#")), key=lambda i: i["SK"], reverse=True)],
+                "quizDraft": next(({"title": i.get("title", ""), "questions": i.get("questions") or []}
+                                   for i in items if i["SK"] == "QUIZDRAFT"), None)}

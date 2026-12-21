@@ -1220,6 +1220,31 @@ Resources:
             RestApiId: !Ref StreamDojoApi
             Path: /live/{code}/answer
             Method: post
+        LiveAsk:                        # a learner types a question (the fallback to asking aloud)
+          Type: Api
+          Properties:
+            RestApiId: !Ref StreamDojoApi
+            Path: /live/{code}/ask
+            Method: post
+        # Class quizzes: what a Live Dojo becomes after the class. Answer keys are READ here, written only by ListenFunction
+        QuizList:
+          Type: Api
+          Properties:
+            RestApiId: !Ref StreamDojoApi
+            Path: /quizzes
+            Method: get
+        QuizGet:
+          Type: Api
+          Properties:
+            RestApiId: !Ref StreamDojoApi
+            Path: /quizzes/{quizId}
+            Method: get
+        QuizAnswer:
+          Type: Api
+          Properties:
+            RestApiId: !Ref StreamDojoApi
+            Path: /quizzes/{quizId}/answer
+            Method: post
         # Grading (dojo exam + belts): same function, so the exam uses exactly the same ClipSensei marking
         GradingStatus:
           Type: Api
@@ -1239,6 +1264,70 @@ Resources:
             RestApiId: !Ref StreamDojoApi
             Path: /learn/grading/{topicId}/answer
             Method: post
+
+  # Live Dojo listens along (instructor only). Same code folder as marking, but its OWN role: it is the only
+  # function that can open an Amazon Transcribe stream and WRITE class-quiz answer keys. Learners never call it.
+  ListenFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub streamdojo-${Environment}-live-listen
+      CodeUri: src/marking/
+      Handler: listen.handler
+      Timeout: 29                         # API Gateway's own limit: building the class quiz is the slowest call
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref AppTable
+          KEYS_TABLE_NAME: !Ref AnswerKeysTable
+          MODEL_ID: !Ref MarkingModelId
+          ALLOWED_ORIGIN: !Ref FrontendUrl
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Sid: SignTranscribeStreams    # the browser streams audio straight to Transcribe with a 5-minute signed address
+              Effect: Allow
+              Action: transcribe:StartStreamTranscriptionWebSocket
+              Resource: "*"                 # Transcribe streaming has no resource ARN to scope to
+            - Sid: SessionTranscriptAndQuiz
+              Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:Query
+                - dynamodb:DeleteItem
+                - dynamodb:UpdateItem
+              Resource: !GetAtt AppTable.Arn
+            - Sid: WriteClassQuizAnswerKeys # put only: it can't read, change or delete any lesson's keys
+              Effect: Allow
+              Action: dynamodb:PutItem
+              Resource: !GetAtt AnswerKeysTable.Arn
+              Condition:
+                ForAllValues:StringLike:
+                  dynamodb:LeadingKeys: ["QUIZ#*"]
+            - Sid: InvokeClipSensei
+              Effect: Allow
+              Action: bedrock:InvokeModel
+              Resource:
+                - !Sub arn:aws:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${MarkingModelId}
+                - arn:aws:bedrock:*::foundation-model/anthropic.*
+      Events:
+        ListenUrl:
+          Type: Api
+          Properties: {RestApiId: !Ref StreamDojoApi, Path: "/live/{code}/listen/url", Method: post}
+        ListenTranscript:
+          Type: Api
+          Properties: {RestApiId: !Ref StreamDojoApi, Path: "/live/{code}/listen/transcript", Method: post}
+        ListenSuggest:
+          Type: Api
+          Properties: {RestApiId: !Ref StreamDojoApi, Path: "/live/{code}/listen/suggest", Method: post}
+        ListenSuggestion:
+          Type: Api
+          Properties: {RestApiId: !Ref StreamDojoApi, Path: "/live/{code}/listen/suggestion", Method: post}
+        QuizCurate:
+          Type: Api
+          Properties: {RestApiId: !Ref StreamDojoApi, Path: "/live/{code}/quiz/curate", Method: post}
+        QuizPublish:
+          Type: Api
+          Properties: {RestApiId: !Ref StreamDojoApi, Path: "/live/{code}/quiz", Method: put}
 
   # ===========================================================================
   # Step 14: educator insights - read-only numbers + a ClipSensei summary
@@ -1372,6 +1461,7 @@ Resources:
   #   script-src  'self' + jsDelivr (hls.js, also pinned with a SHA-384 integrity hash in index.html)
   #   connect-src 'self' (our API, subtitles, video) + our Cognito domain (exchanging the sign-in code for tokens)
   #               + S3 in our region (uploads go straight from the browser to S3 with a signed, short-lived form)
+  #               + Amazon Transcribe streaming (Live Dojo listens along: the call's audio goes straight to Transcribe)
   #   media-src / worker-src  blob: - hls.js plays video through MediaSource and parses it in a Web Worker
   #   frame-ancestors 'none' - nobody can put StreamDojo in an iframe (clickjacking)
   SecurityHeadersPolicy:
@@ -1391,7 +1481,8 @@ Resources:
               media-src 'self' blob:;
               worker-src 'self' blob:;
               connect-src 'self' https://streamdojo-${Environment}-${AWS::AccountId}.auth.${AWS::Region}.amazoncognito.com
-              https://s3.${AWS::Region}.amazonaws.com https://*.s3.${AWS::Region}.amazonaws.com;
+              https://s3.${AWS::Region}.amazonaws.com https://*.s3.${AWS::Region}.amazonaws.com
+              wss://transcribestreaming.${AWS::Region}.amazonaws.com:8443;
               font-src 'self';
               object-src 'none';
               base-uri 'self';
@@ -1834,15 +1925,15 @@ Resources:
       AlarmActions: [!Ref AlertsTopic]
       OKActions: [!Ref AlertsTopic]
 
-  # Metric math: one alarm over the four functions learners and educators wait on
+  # Metric math: one alarm over the five functions learners and instructors wait on
   UserFacingLambdaErrorsAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
       AlarmName: !Sub streamdojo-${Environment}-user-facing-lambda-errors
-      AlarmDescription: Marking, learning, catalogue or educator functions errored 3+ times in 5 minutes
+      AlarmDescription: Marking, learning, catalogue, educator or live-listen functions errored 3+ times in 5 minutes
       Metrics:
         - Id: total
-          Expression: marking + learn + catalogue + educator
+          Expression: marking + learn + catalogue + educator + listen
           Label: Errors in user-facing functions
           ReturnData: true
         - Id: marking
@@ -1867,6 +1958,12 @@ Resources:
           ReturnData: false
           MetricStat:
             Metric: {Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{Name: FunctionName, Value: !Ref EducatorFunction}]}
+            Period: 300
+            Stat: Sum
+        - Id: listen
+          ReturnData: false
+          MetricStat:
+            Metric: {Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{Name: FunctionName, Value: !Ref ListenFunction}]}
             Period: 300
             Stat: Sum
       EvaluationPeriods: 1

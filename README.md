@@ -23,9 +23,9 @@ An AI teaching assistant for video courses, built serverless on AWS.
 
 StreamDojo turns any lesson video into active practice. An instructor uploads a video; within minutes it's streaming in HD with subtitles, and **ClipSensei**, StreamDojo's AI teaching assistant, has drafted the practice questions, the teacher notes and a ready-to-teach lesson plan. Learners answer from memory, ClipSensei marks every answer against the instructor's key ideas and brings each idea back just as it starts to fade, and the instructor sees which ideas are sticking and who needs help.
 
-And in a **live class**, on Zoom or in the room, **Live Dojo** lets the instructor ask questions that every learner answers on their own device, marked by ClipSensei in seconds.
+And in a **live class**, on Google Meet, Zoom or in the room, **Live Dojo** listens along, suggests questions from what's said (including learners' own questions), and every learner answers on their own device, marked by ClipSensei in seconds. Afterwards the class becomes a quiz to practise.
 
-| 17 | 294 | any | 0 | 5 | ~$2 |
+| 18 | 318 | any | 0 | 5 | ~$2 |
 |:---:|:---:|:---:|:---:|:---:|:---:|
 | Lambda functions | automated tests | spoken language | stored AWS keys | security scans on every push | to process a 10-minute lesson |
 
@@ -119,12 +119,16 @@ flowchart LR
 Built for instructors who teach live, on Zoom, Teams or in a room. StreamDojo runs **alongside** the video call, so it works with any platform.
 
 1. **Start a session.** The instructor gets a 6-character join code (no 0/O or 1/I, easy to read off a projector) and a direct link for the chat.
-2. **Questions in seconds.** Paste the session's notes or slides and ClipSensei drafts 3-10 open questions with key ideas, a model answer and a time limit. Edit them, or write your own.
+2. **Listen along.** The instructor shares their Google Meet (or Zoom / Teams) tab with its audio, and their microphone is mixed in. The audio goes **straight from the browser to Amazon Transcribe streaming** over a WebSocket signed by Lambda for 5 minutes: it never passes through StreamDojo's servers and isn't recorded. Every 5 minutes (or on *Suggest now*) ClipSensei reads what was just said and suggests key-topic questions, **plus any question a learner asked out loud**. The instructor taps *Ask now*, *Save for quiz* or *Skip*. Learners who'd rather not speak can type a question instead, which only the instructor sees.
+3. **Or questions from notes.** Paste the session's notes or slides and ClipSensei drafts 3-10 open questions with key ideas, a model answer and a time limit. Edit them, or write your own.
 3. **Ask when it fits the lesson.** Every learner's screen shows the question and a countdown kept on the server's clock. They answer on their own phone or laptop.
 4. **Marked live.** The same evidence-checked ClipSensei marking as practice. Each learner sees only their own result.
 5. **See what landed.** The instructor's screen shows how many answered and how many got each key idea, ready to discuss. Individual answers stay hidden unless the instructor opens them (keep them closed when the screen is shared). The leaderboard is private unless shared.
+6. **A class quiz for afterwards.** At the end, ClipSensei reads the whole class and builds a quiz: the questions the instructor saved, the best of the learners' questions (duplicates merged) and the key topics from start to finish. It flags any answer that wasn't given in class. The instructor edits and publishes it; learners practise it later, marked key idea by key idea, and the instructor sees how the class is doing on each question.
 
-Live answers never touch dojo points, belts or reviews, and every session deletes itself after 3 days (DynamoDB TTL). Screens poll the API every 2.5 seconds; for a class of 10-20 that feels instant and is far simpler than WebSockets, which are the upgrade path for large audiences. One answer per learner per question is enforced by a DynamoDB conditional write.
+Listening along runs in its **own Lambda function with its own role**: it's the only one allowed to open a Transcribe stream and to *write* class-quiz answer keys (PutItem on `QUIZ#` keys only). The learner-facing marking function can still only *read* keys, and a quiz's questions are stored apart from what a good answer contains. The transcript lives in its own DynamoDB partition, so the 2.5-second polling never reads it.
+
+Live answers never touch dojo points, belts or reviews, and every session (with its transcript) deletes itself after 3 days (DynamoDB TTL); published class quizzes stay. Screens poll the API every 2.5 seconds; for a class of 10-20 that feels instant and is far simpler than WebSockets, which are the upgrade path for large audiences. One answer per learner per question is enforced by a DynamoDB conditional write.
 
 ## What makes it different
 
@@ -163,7 +167,7 @@ Live answers never touch dojo points, belts or reviews, and every session delete
 3. **`/api/*` + token:** every API call carries the token, and CloudFront sends it to API Gateway.
 4. **Validate JWT:** API Gateway's Cognito authorizer checks the token's signature against Cognito's published signing keys and rejects any request without a valid token before code runs.
 5. **Invoke:** Lambda functions handle the catalogue, practice, marking, instructor review, insights and Live Dojo. Functions with role-specific actions check the caller's Cognito group (Instructors or Learners) first: Cognito says who you are, the function decides what you may do.
-6. **Read / write:** lessons, attempts, schedules and belts live in the app table. The answer keys live in a separate, IAM-isolated table that only the five functions that need them can read, so learner-facing functions have no permission to read them.
+6. **Read / write:** lessons, attempts, schedules and belts live in the app table. The answer keys live in a separate, IAM-isolated table that only the functions that need them can reach (Live Dojo's listen function may only add class-quiz keys), so learner-facing functions have no permission to read them.
 7. **Mark answers:** ClipSensei (Amazon Bedrock, EU inference profile) marks each answer against the instructor's key ideas.
 
 **Path B · Upload and drafting** (step 8 is a direct HTTPS upload; steps 9–11 are asynchronous, dashed lines)
@@ -236,6 +240,7 @@ The static diagrams are one editable [draw.io](https://www.drawio.com) file, [`d
 | **EventBridge business events** | New reactions (bell, email, stats) plug in without touching the code that raised the event | Direct calls between functions |
 | **AWS SAM** | Concise serverless resources on CloudFormation | CDK or Terraform first (a Terraform version is planned) |
 | **Plain HTML, CSS and JavaScript** | No build step; the focus is the cloud architecture | React (planned) |
+| **Browser streams audio straight to Transcribe** | No audio through Lambda or API Gateway (which can't hold a WebSocket open for an hour); the browser gets a 5-minute signed address, never AWS keys | A Lambda or container relaying audio: always-on cost and a hop that adds delay |
 | **Live Dojo by polling** | 10-20 learners every 2.5 s is cheap and robust; reuses the marking function | API Gateway WebSockets: more moving parts for a small class (the upgrade path) |
 | **S3 lifecycle rules by access pattern** | Originals are read once, so they move to Standard-IA at 60 days and Glacier at 180; streamed lessons use Intelligent-Tiering, never Glacier, so playback stays instant | One rule for every bucket: Glacier would break playback |
 | **Scanners gate the deploy** | A secret, a vulnerable package or a risky template setting stops the release, not a person's memory | Scanning only on a schedule: problems are already live |
@@ -408,7 +413,7 @@ This version is deliberately scoped:
 
 - **One instructor team per deployment;** there's no separation between schools or instructors yet.
 - **Demo navigation:** one account can switch between Instructor and Learner to show every journey.
-- **Live Dojo needs notes up front:** questions are drafted from pasted notes, not yet from what's said during the class (next on the roadmap).
+- **Listening along is English only for now** (UK, US or Australian accent) and needs **Chrome or Edge on a computer** (tab audio sharing), and the transcript has no speaker names yet, so ClipSensei spots learners' questions from how they're phrased.
 - **Video URLs aren't signed yet:** sign-in protects the app, but not the stream URLs themselves (signed cookies are next on the roadmap).
 
 ## Roadmap
@@ -416,7 +421,9 @@ This version is deliberately scoped:
 - [x] **Instructor role:** Creator and Educator merged into one Instructor area
 - [x] **Live Dojo:** questions during a live class, marked live
 - [x] **DevSecOps:** secrets, SAST, SCA, IaC and DAST scans gating every deploy; SBOM; security headers
-- [ ] **Live Dojo listens along:** Amazon Transcribe streaming of the instructor's microphone, with ClipSensei suggesting questions from what was just said, plus a bonus round on learners' own questions
+- [x] **Live Dojo listens along:** the Meet/Zoom tab's audio straight to Amazon Transcribe streaming; ClipSensei suggests key-topic questions and picks up learners' spoken questions (typed as a fallback)
+- [x] **Class quiz from the live class:** ClipSensei curates saved, learners' and key-topic questions; the instructor publishes; learners practise afterwards
+- [ ] **Class quizzes into spaced repetition** (today they're practised on demand), and speaker labels so ClipSensei knows who asked
 - [ ] **Class recordings become lessons:** a Zoom "recording completed" webhook starts the pipeline automatically
 - [ ] **Two editions from one codebase:** a School edition (review before publishing, safety checks, language tools, lesson plans) and a Creator edition (publish straight away, Live Dojo first)
 - [ ] **ClipSensei sees the frames,** not just the words, and a measurement set that scores its drafts against real teachers' plans

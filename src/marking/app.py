@@ -35,6 +35,7 @@ from boto3.dynamodb.conditions import Key
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # Lambda has this folder on the path; tests don't
 from grading import Grading  # noqa: E402 - the dojo exam lives next door and reuses this file's marking
 from live import Live  # noqa: E402 - Live Dojo too: live class questions, marked the same way
+from quiz import Quizzes  # noqa: E402 - class quizzes built from a Live Dojo, practised after the class
 
 TABLE_NAME = os.environ.get("TABLE_NAME", "")
 KEYS_TABLE_NAME = os.environ.get("KEYS_TABLE_NAME", "")
@@ -385,6 +386,21 @@ def handler(event, context):
             return live.save_questions(code, user_id, body)
         if route == "POST /live/{code}/control":
             return live.control(code, user_id, body, now)
+        if route == "POST /live/{code}/ask":
+            return live.ask(code, user_id, display_name, body, now)
+    # Class quizzes (what a Live Dojo becomes after the class) - see quiz.py
+    if route.startswith(("GET /quizzes", "POST /quizzes/")):
+        quizzes, quiz_id = Quizzes(_ThisModule()), params.get("quizId", "")
+        if route == "GET /quizzes":
+            return quizzes.list()
+        if route == "GET /quizzes/{quizId}":
+            return quizzes.get(quiz_id, user_id)
+        try:
+            body = json.loads(event.get("body") or "{}")
+        except json.JSONDecodeError:
+            return response(400, {"message": "Body must be valid JSON"})
+        if route == "POST /quizzes/{quizId}/answer" and isinstance(body, dict):
+            return quizzes.answer(quiz_id, user_id, display_name, body, utcnow())
     # Grading (the dojo exam) - same marking, its own rules: see grading.py
     if route.startswith(("GET /learn/grading/", "POST /learn/grading/")):
         exam, topic_id, now = Grading(_ThisModule()), params.get("topicId", ""), utcnow()

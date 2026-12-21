@@ -3,7 +3,8 @@
 //
 //   #/live                  join with a code (everyone) · start a session (instructors)
 //   #/live/<CODE>           a learner's screen: wait, answer the question, see your own feedback
-//   #/live/host/<CODE>      the instructor's screen: draft questions from notes, ask, see results
+//   #/live/host/<CODE>      the instructor's screen: listen along, draft questions, ask, see results, build the quiz
+//   #/live/quiz/<id>        a class quiz, practised after the class (marked by ClipSensei)
 //
 // Screens poll the API every 2.5 s (no WebSockets: plenty fast for a class of 10-20).
 // Live answers never touch dojo points, belts or reviews. Learners only ever see their own marks.
@@ -13,6 +14,7 @@ import { api } from "./api.js";
 import { currentUser, isInstructor } from "./auth.js";
 import { starRow } from "./dojo.js";
 import { POLL_MS, clock, clockOffset, secondsLeft, tidyCode } from "./live-time.js";
+import { listenCard, stopListening, suggestionsCard } from "./live-listen.js";
 
 const enc = encodeURIComponent;
 const VERDICTS = { covered: ["✓", "Recalled"], partial: ["◐", "Partly there"], missing: ["✗", "Not yet"], uncertain: ["?", "Unclear"] };
@@ -22,6 +24,7 @@ let tickTimer = null;
 function stopTimers() {
   clearInterval(pollTimer);
   clearInterval(tickTimer);
+  stopListening();                                  // leaving the instructor's page stops listening too
 }
 
 // Recent sessions this instructor started, so a closed tab isn't a lost session (this browser only)
@@ -42,6 +45,7 @@ function recentSessions() {
 export async function renderLive(app, first, second) {
   stopTimers();
   if (first === "host" && second) return renderHost(app, tidyCode(second));
+  if (first === "quiz" && second) return renderQuiz(app, String(second).replace(/[^a-z0-9]/gi, ""));
   if (first) return renderPlay(app, tidyCode(first));
   return renderJoin(app);
 }
@@ -90,6 +94,17 @@ function renderJoin(app) {
         ...recent.map((s) => el("a", { className: "tag", href: `#/live/host/${s.code}` }, `${s.title} · ${s.code}`))) : null);
   })() : null;
 
+  const quizzes = el("section", { className: "live-card live-quizzes", hidden: true },
+    el("h2", {}, "📝 Class quizzes"),
+    el("p", { className: "meta" }, "Questions from your live classes, to practise afterwards so you remember them."));
+  api("/quizzes").then(({ quizzes: list }) => {
+    if (!list.length) return;
+    quizzes.append(el("ul", { className: "live-quiz-list" }, ...list.slice(0, 10).map((q) => el("li", {},
+      el("a", { href: `#/live/quiz/${q.quizId}` }, q.title),
+      el("small", { className: "meta" }, `${q.questionCount} questions · ${q.hostName || "your instructor"}`)))));
+    quizzes.hidden = false;
+  }).catch(() => {});
+
   app.replaceChildren(el("section", { className: "live" },
     el("header", { className: "live-head" },
       el("p", { className: "eyebrow" }, "Live Dojo"),
@@ -97,7 +112,8 @@ function renderJoin(app) {
       sensei(hostCard
         ? "Join a session with the code on screen - or start your own and I'll draft the questions from your notes."
         : "Your instructor shows a join code on screen. Type it here and I'll bring you the questions as they're asked.")),
-    el("div", { className: `live-entry${hostCard ? "" : " single"}` }, joinCard, hostCard)));
+    el("div", { className: `live-entry${hostCard ? "" : " single"}` }, joinCard, hostCard),
+    quizzes));
   code.focus();
 }
 
@@ -154,6 +170,25 @@ async function renderPlay(app, code) {
   const loadDraft = (round) => { try { return localStorage.getItem(draftKey(round)) || ""; } catch { return ""; } };
   const saveDraft = (round, text) => { try { text ? localStorage.setItem(draftKey(round), text) : localStorage.removeItem(draftKey(round)); } catch { /* storage blocked: fine */ } };
   const timer = el("span", { className: "live-timer", ariaLive: "off" });
+  // Typing a question: the fallback for anyone who'd rather not ask on the call. Only the instructor sees it.
+  const askText = el("textarea", { rows: 2, maxLength: 300, ariaLabel: "Your question",
+                                   placeholder: "e.g. What's the difference between OAC and OAI?" });
+  const askStatus = el("p", { className: "status", role: "status" });
+  const askBox = el("details", { className: "live-card live-ask" },
+    el("summary", {}, "✋ Ask your instructor a question"),
+    el("p", { className: "meta" }, "Rather not ask out loud? Type it here - only your instructor sees it, and it may end up in the class quiz."),
+    askText,
+    el("div", { className: "row-input" }, el("button", { className: "btn ghost small", onclick: async () => {
+      askStatus.textContent = "Sending…";
+      try {
+        const sent = await api(`/live/${enc(code)}/ask`, { method: "POST", body: { text: askText.value } });
+        askText.value = "";
+        askStatus.textContent = sent.message;
+      } catch (error) {
+        askStatus.textContent = error.message;
+      }
+    } }, "Send question")),
+    askStatus);
   let view = null;
   let offset = 0;
   let lastKey = "";
@@ -194,7 +229,9 @@ async function renderPlay(app, code) {
     const parts = [el("p", { className: "eyebrow" }, `Live Dojo · ${view.code}`), el("h1", {}, view.title),
                    el("p", { className: "meta" }, `with ${view.hostName || "your instructor"} · ★ ${view.myScore} live points`)];
     if (view.status === "ENDED") {
-      parts.push(sensei("That's the end of the session - thank you for taking part!"));
+      parts.push(sensei(view.quizId ? "That's the end of the session. Your class quiz is ready - practise it to make it stick!"
+        : "That's the end of the session - thank you for taking part! Your instructor may publish a class quiz to practise."));
+      if (view.quizId) parts.push(el("a", { className: "btn big", href: `#/live/quiz/${view.quizId}` }, "📝 Take the class quiz"));
     } else if (!view.question) {
       parts.push(sensei(`You're in! Waiting for ${view.hostName || "your instructor"} to ask a question…`), el("div", { className: "live-wait" }));
     } else if (view.mine) {
@@ -210,6 +247,7 @@ async function renderPlay(app, code) {
       parts.push(el("section", { className: "live-card" }, el("p", { className: "eyebrow" }, `Question ${view.question.index}`),
         el("h2", {}, view.question.text), el("p", {}, "This question has closed. Waiting for the next one…")));
     }
+    if (view.status !== "ENDED") parts.push(askBox);
     parts.push(leaderboard(view.leaderboard, me));
     root.replaceChildren(...parts.filter(Boolean));
   };
@@ -238,14 +276,14 @@ async function renderPlay(app, code) {
     offset = clockOffset(view.serverNow);
     // While you're typing, others scoring doesn't redraw the page (it would take your cursor away)
     const typing = view.status === "QUESTION" && !view.mine;
-    const key = [view.status, view.round, view.mine ? view.mine.status + view.mine.modelAnswer.length : 0, view.myScore,
+    const key = [view.status, view.round, view.mine ? view.mine.status + view.mine.modelAnswer.length : 0, view.myScore, view.quizId,
                  typing ? "" : JSON.stringify(view.leaderboard || [])].join("|");
     if (key !== lastKey && !sending) {
       lastKey = key;
       draw();
     }
     tick();
-    if (view.status === "ENDED") stopTimers();
+    if (view.status === "ENDED" && view.quizId) stopTimers();   // after the end, keep an ear out for the class quiz
   }
   await poll();
   pollTimer = setInterval(poll, POLL_MS);
@@ -257,7 +295,7 @@ async function renderPlay(app, code) {
 // ---------------------------------------------------------------------------
 const lines = (text) => text.split("\n").map((l) => l.trim()).filter(Boolean);
 
-function questionCard(q = {}, list) {
+function questionCard(q = {}, list, quiz = false) {
   const text = el("textarea", { rows: 2, maxLength: 500, value: q.question || "", ariaLabel: "Question",
                                 placeholder: "e.g. Why does CloudFront make a website faster for users far away?" });
   const seconds = el("select", { ariaLabel: "Time to answer" },
@@ -267,11 +305,14 @@ function questionCard(q = {}, list) {
   const model = el("textarea", { rows: 2, maxLength: 1500, value: q.modelAnswer || "", ariaLabel: "Model answer",
                                  placeholder: "Model answer - learners see it after answering" });
   const card = el("li", { className: "live-qcard" },
-    el("div", { className: "row-input" }, text, seconds,
+    quiz && (q.source === "student" || q.checkWithInstructor) ? el("div", { className: "live-answer-head" },
+      q.source === "student" ? el("span", { className: "tag student" }, "a learner's question") : null,
+      q.checkWithInstructor ? el("span", { className: "tag warn" }, "not answered in class - check the model answer") : null) : null,
+    el("div", { className: "row-input" }, text, quiz ? null : seconds,
       el("button", { type: "button", className: "btn ghost small", title: "Remove", onclick: () => card.remove() }, "✕")),
     ideas, model);
-  card.read = () => ({ question: text.value.trim(), seconds: Number(seconds.value), essentialPoints: lines(ideas.value),
-                       modelAnswer: model.value.trim() });
+  card.read = () => ({ question: text.value.trim(), seconds: quiz ? 90 : Number(seconds.value), essentialPoints: lines(ideas.value),
+                       modelAnswer: model.value.trim(), ...(quiz ? { source: q.source || "topic" } : {}) });
   return card;
 }
 
@@ -333,6 +374,59 @@ async function renderHost(app, code) {
       el("button", { type: "button", className: "btn ghost small", onclick: () => cards.append(questionCard({}, cards)) }, "+ Add a question"),
       el("button", { className: "btn", onclick: save }, "Save questions")),
     editStatus);
+
+  // --- listening along (drawn once: it holds the audio connection)
+  const listening = listenCard(code, { onSuggested: () => { lastKey = ""; poll(); } });
+
+  // --- the class quiz: ClipSensei builds it from the whole class, the instructor edits and publishes
+  const quizTitle = el("input", { maxLength: 120, ariaLabel: "Quiz title", placeholder: "Quiz title",
+                                  value: view.quizDraft?.title || "" });
+  const quizCount = el("select", { ariaLabel: "How many quiz questions" }, ...[5, 8, 10].map((n) =>
+    el("option", { value: n, selected: n === 8 }, `${n} questions`)));
+  const quizCards = el("ol", { className: "live-qlist" });
+  const quizStatus = el("p", { className: "status", role: "status" });
+  const quizBody = el("div");
+  const fillQuiz = (questions) => quizCards.replaceChildren(...questions.map((q) => questionCard(q, quizCards, true)));
+  if (view.quizDraft) fillQuiz(view.quizDraft.questions);
+  const buildQuiz = async () => {
+    if (quizCards.children.length && !(await confirmDialog({ title: "Build the quiz again?", confirmLabel: "Build again",
+      message: ["ClipSensei's new quiz replaces the questions below."] }))) return;
+    quizStatus.textContent = "ClipSensei is going through the whole class… (up to 30 seconds)";
+    try {
+      const made = await api(`/live/${enc(code)}/quiz/curate`, { method: "POST", body: { count: Number(quizCount.value) } });
+      quizTitle.value = made.title;
+      fillQuiz(made.questions);
+      quizStatus.textContent = made.message;
+    } catch (error) {
+      quizStatus.textContent = error.message;
+    }
+  };
+  const publishQuiz = async () => {
+    quizStatus.textContent = "Publishing…";
+    try {
+      const done = await api(`/live/${enc(code)}/quiz`, { method: "PUT",
+        body: { title: quizTitle.value, questions: [...quizCards.children].map((c) => c.read()) } });
+      drawQuiz(done.quizId, done.message);
+    } catch (error) {
+      quizStatus.textContent = error.message;
+    }
+  };
+  function drawQuiz(quizId, message) {
+    quizBody.replaceChildren(...(quizId ? [
+      sensei(message || "The class quiz is published. Learners find it under Live Dojo → Class quizzes."),
+      el("a", { className: "btn", href: `#/live/quiz/${quizId}` }, "Open the quiz and see how the class does")] : [
+      el("p", { className: "meta" }, "When the class is over (or any time), ClipSensei builds a quiz from the whole class: ",
+        "the questions you saved, learners' questions and the key topics. Check it, then publish - learners practise it afterwards."),
+      el("div", { className: "row-input" }, quizCount, el("button", { className: "btn ghost", onclick: buildQuiz }, "✨ Build the class quiz")),
+      el("label", { className: "field" }, el("span", {}, "Title"), quizTitle),
+      quizCards,
+      el("div", { className: "row-input" },
+        el("button", { type: "button", className: "btn ghost small", onclick: () => quizCards.append(questionCard({}, quizCards, true)) }, "+ Add a question"),
+        el("button", { className: "btn", onclick: publishQuiz }, "Publish the quiz")),
+      quizStatus]));
+  }
+  drawQuiz(view.quizId);
+  const quizCard = el("section", { className: "live-card live-quizbuilder" }, el("h2", {}, "📝 Class quiz"), quizBody);
 
   // --- the live panel (redrawn on every poll)
   const timer = el("span", { className: "live-timer big" });
@@ -405,6 +499,16 @@ async function renderHost(app, code) {
         ? "Learners are joining. Ask the first question when you're ready."
         : "Paste your session notes below and I'll draft the questions - or write your own."));
     }
+    if (view.status !== "ENDED") {
+      parts.push(suggestionsCard(view, async (id, action) => {
+        try {
+          await api(`/live/${enc(code)}/listen/suggestion`, { method: "POST", body: { id, action } });
+          await poll();
+        } catch (error) {
+          panel.prepend(el("p", { className: "error" }, error.message));
+        }
+      }, asking));
+    }
     if (view.status !== "ENDED" && view.questions.length) {
       parts.push(el("section", { className: "live-card" }, el("h3", {}, "Ask a question"),
         el("ol", { className: "live-asklist" }, ...view.questions.map((x) =>
@@ -448,18 +552,119 @@ async function renderHost(app, code) {
     offset = clockOffset(view.serverNow);
     const key = JSON.stringify([view.status, view.round, view.endsAt, view.players, view.share, view.speedBonus, view.leaderboard,
                                 view.answers.map((a) => [a.learner, a.status, a.stars, a.overridden]),
-                                view.questions.map((q) => [q.index, q.answered, q.question])]);
+                                view.questions.map((q) => [q.index, q.answered, q.question]),
+                                view.suggestions.map((s) => [s.id, s.status]), view.typedQuestions.map((q) => [q.id, q.status])]);
     if (key !== lastKey) { lastKey = key; draw(); }
+    // Questions added while listening ("Ask now") must reach the editor, or saving it would drop them
+    const editorKey = JSON.stringify(view.questions.map((q) => q.question));
+    if (editorKey !== shownQuestions) {
+      shownQuestions = editorKey;
+      const have = new Set([...cards.children].map((c) => c.read().question));
+      if (!editor.open) fill(view.questions);
+      else view.questions.filter((q) => !have.has(q.question)).forEach((q) => cards.append(questionCard(q, cards)));
+    }
+    if (view.quizId && view.quizId !== shownQuiz) { shownQuiz = view.quizId; drawQuiz(view.quizId); }
   }
+  let shownQuestions = JSON.stringify(view.questions.map((q) => q.question));
+  let shownQuiz = view.quizId;
 
   app.replaceChildren(el("section", { className: "live host" },
     el("a", { className: "back", href: "#/live" }, "← Live Dojo"),
     el("p", { className: "eyebrow" }, "Live Dojo · instructor"),
     el("h1", {}, view.title),
+    listening,
     panel,
-    editor));
+    editor,
+    quizCard));
   draw();
   lastKey = "";
   pollTimer = setInterval(poll, POLL_MS);
   tickTimer = setInterval(tick, 1000);
+}
+
+// ---------------------------------------------------------------------------
+// A class quiz: practised after the class. ClipSensei marks each answer key idea by key idea, like practice.
+// ---------------------------------------------------------------------------
+function quizResult(r) {
+  if (r.status === "UNMARKED") {
+    return el("div", { className: "live-result" }, sensei("Your answer is saved, but I couldn't mark it this time - try again in a moment."));
+  }
+  return el("div", { className: "live-result" },
+    starRow(r.stars),
+    r.feedback ? sensei(r.feedback) : null,
+    el("ul", { className: "points" }, ...r.pointResults.map((p) => {
+      const [icon, label] = VERDICTS[p.verdict] || VERDICTS.uncertain;
+      return el("li", { className: `point ${p.verdict}` }, el("span", { className: "icon", ariaHidden: "true" }, icon),
+        el("div", {}, el("p", { className: "point-text" }, p.point), el("p", { className: "verdict" }, label),
+          p.evidence ? el("blockquote", {}, p.evidence) : null));
+    })),
+    r.modelAnswer ? el("details", { className: "live-model" }, el("summary", {}, "Model answer"), el("p", {}, r.modelAnswer)) : null,
+    el("details", {}, el("summary", {}, "Your answer"), el("p", {}, r.answer)));
+}
+
+async function renderQuiz(app, quizId) {
+  let quiz;
+  try {
+    quiz = await api(`/quizzes/${enc(quizId)}`);
+  } catch (error) {
+    app.replaceChildren(el("section", { className: "live" }, el("p", { className: "error" }, error.message),
+      el("a", { className: "btn ghost", href: "#/live" }, "Back")));
+    return;
+  }
+  const mine = Object.fromEntries(quiz.mine.map((r) => [r.index, r]));
+  const questionBlock = (q) => {
+    const block = el("section", { className: "live-card" });
+    const ask = () => {
+      const text = el("textarea", { rows: 5, maxLength: 2000, ariaLabel: "Your answer",
+                                    placeholder: "Answer from memory, in your own words - a few sentences." });
+      const status = el("p", { className: "status", role: "status" });
+      const send = el("button", { className: "btn" }, "Check my answer");
+      send.onclick = async () => {
+        if (!text.value.trim()) { status.textContent = "Write an answer first."; return; }
+        send.disabled = true;
+        status.textContent = "ClipSensei is marking…";
+        try {
+          mine[q.index] = await api(`/quizzes/${enc(quizId)}/answer`, { method: "POST", body: { index: q.index, answer: text.value } });
+          show();
+          summary();
+        } catch (error) {
+          status.textContent = error.message;
+          send.disabled = false;
+        }
+      };
+      return [text, el("div", { className: "row-input" }, send), status];
+    };
+    const show = () => block.replaceChildren(
+      el("p", { className: "eyebrow" }, `Question ${q.index}`, q.source === "student" ? " · asked by a learner" : ""),
+      el("h2", {}, q.question),
+      ...(mine[q.index] ? [quizResult(mine[q.index]),
+        el("div", { className: "row-input" }, el("button", { className: "btn ghost small", onclick: () => block.replaceChildren(
+          el("p", { className: "eyebrow" }, `Question ${q.index}`), el("h2", {}, q.question), ...ask()) }, "Try again"))] : ask()));
+    show();
+    return block;
+  };
+  const progress = el("p", { className: "meta" });
+  const summary = () => {
+    const done = Object.keys(mine).length;
+    const stars = Object.values(mine).reduce((s, r) => s + r.stars, 0);
+    progress.textContent = `${done} of ${quiz.questions.length} answered · ${stars} of ${quiz.questions.length * 3} stars`;
+  };
+  summary();
+  const classView = quiz.class ? el("section", { className: "live-card" },
+    el("h2", {}, "How the class is doing"),
+    el("p", { className: "meta" }, `${quiz.class.learners} learner(s) have practised so far.`),
+    el("ul", { className: "live-bars" }, ...quiz.class.perQuestion.map((r) => {
+      const q = quiz.questions.find((x) => x.index === r.index);
+      return el("li", {}, el("span", {}, q ? q.question : `Question ${r.index}`),
+        el("small", {}, `${r.answered} answered · ${r.threeStars} with all three stars`));
+    }))) : null;
+  app.replaceChildren(el("section", { className: "live" },
+    el("a", { className: "back", href: "#/live" }, "← Live Dojo"),
+    el("p", { className: "eyebrow" }, "Class quiz"),
+    el("h1", {}, quiz.title),
+    el("p", { className: "meta" }, `From ${quiz.hostName || "your instructor"}'s live class`),
+    progress,
+    sensei("Answer from memory - that's what makes it stick. I'll mark each key idea and show you the model answer."),
+    classView,
+    ...quiz.questions.map(questionBlock)));
 }

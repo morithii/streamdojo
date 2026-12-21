@@ -102,7 +102,7 @@ overview:{name:"Overview", title:"The whole system on one page",
     {i:"acm",x:228,y:388,l:["ACM certificate"],d:"The TLS certificate for streamdojo.cloudclub.io (issued in us-east-1, as CloudFront requires)."},
     {i:"cognito",x:228,y:482,l:["Amazon Cognito"],d:"Sign-in with PKCE. The token carries your role: instructor or learner."},
     {i:"apigw",x:428,y:205,l:["API Gateway"],d:"REST API. Checks every token before any code runs."},
-    {i:"lambda",x:540,y:205,l:["AWS Lambda","17 functions"],d:"Seventeen small Python functions, each with its own least-privilege role: 8 behind the API (including Live Dojo), the rest run the pipeline, events and clean-up."},
+    {i:"lambda",x:540,y:205,l:["AWS Lambda","18 functions"],d:"Eighteen small Python functions, each with its own least-privilege role: 9 behind the API (including Live Dojo and its listen-along function), the rest run the pipeline, events and clean-up."},
     {i:"sfn",x:428,y:430,l:["Step Functions"],d:"The process-video workflow: retries, progress tracking, error handling."},
     {i:"mediaconvert",x:540,y:430,l:["MediaConvert","+ Transcribe, Translate,","Rekognition"],d:"Turns one upload into adaptive video plus subtitles in any spoken language (with a custom vocabulary) and their translations, and safety-checks it with Rekognition."},
     {i:"bedrock",x:765,y:205,l:["Amazon Bedrock","Claude Haiku 4.5"],d:"ClipSensei: drafts questions, teacher notes and lesson plans, checks subtitle lines, translates what Translate can't, marks answers (also live in class) and writes instructor insights."},
@@ -113,7 +113,7 @@ overview:{name:"Overview", title:"The whole system on one page",
     {i:"github",x:392,y:620,s:26,r:["DevSecOps CI/CD"],d:"Every push: tests plus secrets, SAST, SCA and IaC scans must pass before GitHub Actions deploys over OIDC; a DAST scan checks the live site afterwards."},
     {i:"cfn",x:552,y:620,s:26,r:["SAM"],d:"The whole stack is one AWS SAM template."},
     {i:"cloudwatch",x:640,y:620,s:26,r:["CloudWatch · alarms"],d:"Dashboard, X-Ray tracing and 5 alarms, emailed through a KMS-encrypted SNS topic; an AWS Budget watches the cost."},
-    {i:"lambda",x:882,y:620,s:26,r:["live Q&A, marked by ClipSensei"],d:"Live Dojo runs in the marking function: one question at a time, every learner answers on their own device, ClipSensei marks in seconds."}],
+    {i:"lambda",x:882,y:620,s:26,r:["live Q&A, marked by ClipSensei"],d:"Live Dojo listens along to the Meet call (Amazon Transcribe streaming), suggests questions from what's said, marks every learner's answer in seconds, and turns the class into a quiz for afterwards."}],
   edges:[
     {p:[[85,340],[135,340]],t:"HTTPS",lx:110,ly:331},
     {p:[[228,226],[228,259]]},
@@ -164,8 +164,8 @@ overview:{name:"Overview", title:"The whole system on one page",
     "Only then is the right Lambda function invoked.",
     "\"/media/*\" streams HLS video and subtitles from the private media bucket."]},
 
-api:{name:"2a  API & business logic", title:"2a · API & business logic: eight small functions",
-  lead:"One API, eight Python 3.12 functions on Graviton (arm64). Each row shows exactly what that function's IAM role allows.",
+api:{name:"2a  API & business logic", title:"2a · API & business logic: nine small functions",
+  lead:"One API, nine Python 3.12 functions on Graviton (arm64). Each row shows exactly what that function's IAM role allows.",
   region:{x:300,y:50,w:865,h:612},
   nodes:[
     {i:"users",x:55,y:330,l:["Browser"],d:"Every call carries the Cognito token."},
@@ -176,7 +176,7 @@ api:{name:"2a  API & business logic", title:"2a · API & business logic: eight s
     {p:[[85,330],[175,330]],t:"HTTPS",lx:130,ly:321},
     {p:[[235,330],[370,330]],t:"/api/*",lx:320,ly:321,s:"1",sx:268,sy:330},
     {p:[[400,385],[400,549]],t:"check token",lx:410,ly:470,a:"start",dash:true,s:"2",sx:400,sy:430}],
-  matrix:{x:540,rows:[
+  matrix:{x:540,step:55,rows:[
     ["videos","upload · live progress · delete",["ddb","s3","bus"]],
     ["catalogue","courses in lesson order",["ddb"]],
     ["learn","practice · reviews due · belts",["ddb"]],
@@ -184,12 +184,13 @@ api:{name:"2a  API & business logic", title:"2a · API & business logic: eight s
     ["instructor","review · subtitles · lesson plans",["ddb","keys","bus"]],
     ["insights","what's sticking · leaderboard",["ddb","keys","bedrock"]],
     ["notifications","the bell · mark as read",["ddb"]],
-    ["me","profile · dojo points total",["ddb"]]],
+    ["me","profile · dojo points total",["ddb"]],
+    ["live listen","listens along · class quiz",["ddb","keys","bedrock"]]],
    cols:[["ddb","ddb","App table",null],["keys","ddb","Answer keys",null],["bedrock","bedrock","Bedrock","clipsensei"],["bus","eventbridge","Event bus","notifications"],["s3","s3","Uploads S3","pipeline"]]},
   steps:["CloudFront forwards /api/* to API Gateway.",
     "The Cognito authorizer verifies the token; roles come from its groups.",
-    "API Gateway invokes one of eight small functions.",
-    "Each function has its own IAM role with only the access ticked in its row. Only three API functions can read the answer keys."]},
+    "API Gateway invokes one of nine small functions.",
+    "Each function has its own IAM role with only the access ticked in its row. Only three API functions can read the answer keys; live listen may only ADD class-quiz keys."]},
 
 pipeline:{name:"2b  Media processing pipeline", title:"2b · Media processing pipeline: one upload, a finished lesson",
   lead:"Event-driven: the upload itself starts everything. Step Functions runs each stage in order and retries on failure; a Rekognition safety check runs alongside.",
@@ -351,32 +352,38 @@ operate:{name:"6  DevSecOps & operations", title:"6 · DevSecOps & operations: s
     "After the deploy, OWASP ZAP scans the live site (DAST).",
     "Metrics feed CloudWatch; five alarms email you through a KMS-encrypted SNS topic, and AWS Budgets emails on cost."]},
 
-live:{name:"7  Live Dojo", title:"7 · Live Dojo: questions during a live class",
-  lead:"For instructors who teach live, on Zoom or in a room. StreamDojo runs alongside the call: learners answer on their own devices and ClipSensei marks in seconds.",
+live:{name:"7  Live Dojo", title:"7 · Live Dojo: listens along, asks, marks, then a class quiz",
+  lead:"Runs alongside a Google Meet, Zoom or Teams call. The instructor's tab streams the call's audio straight to Amazon Transcribe; ClipSensei suggests questions from what's said, learners answer on their own devices, and the class becomes a quiz.",
   region:{x:150,y:50,w:1015,h:612},
   nodes:[
-    {i:"user",x:55,y:170,l:["Instructor"],d:"Starts the session, pastes the class notes, asks one question at a time and sees the results."},
-    {i:"users",x:55,y:470,l:["Learners"],d:"Join with a 6-character code or a link in the chat, on a phone or laptop."},
-    {i:"cloudfront",x:250,y:320,l:["CloudFront","/api/live/*"],go:"front-door",d:"The same front door as everything else."},
-    {i:"apigw",x:430,y:320,l:["API Gateway","Cognito authorizer"],go:"api",d:"Only instructors may start, draft, ask and close; anyone signed in may join and answer."},
-    {i:"lambda",x:620,y:320,l:["marking function","Live Dojo"],go:"api",d:"Live Dojo lives in the marking function, so live answers are marked by exactly the same ClipSensei code as practice."},
-    {i:"bedrock",x:900,y:170,l:["Amazon Bedrock","ClipSensei"],go:"clipsensei",d:"Drafts 3-10 open questions with key ideas from the pasted notes, then marks each live answer key idea by key idea, with quoted evidence."},
-    {i:"ddb",x:900,y:470,l:["App table","LIVE#code items · TTL 3 days"],go:"data",d:"Session, questions, players and answers. One answer per learner per question (a conditional write). Everything expires after 3 days."},
+    {i:"user",x:55,y:200,l:["Instructor"],d:"Shares the Meet tab with its audio, taps Ask now / Save for quiz / Skip on ClipSensei's suggestions, and publishes the class quiz."},
+    {i:"users",x:55,y:470,l:["Learners"],d:"Join with a 6-character code, answer on a phone or laptop, and can type a question instead of asking aloud."},
+    {i:"transcribe",x:420,y:115,l:["Transcribe streaming","straight from the browser"],d:"The call's audio (plus the instructor's mic) goes from the browser over a WebSocket signed by Lambda for 5 minutes. No audio passes through StreamDojo or is stored; finished lines come back as text."},
+    {i:"cloudfront",x:250,y:320,l:["CloudFront","/api/live/* · /api/quizzes"],go:"front-door",d:"The same front door as everything else."},
+    {i:"apigw",x:430,y:320,l:["API Gateway","Cognito authorizer"],go:"api",d:"Only instructors reach the listen routes; anyone signed in may join, answer, type a question and take a class quiz."},
+    {i:"lambda",x:620,y:200,l:["live-listen function","instructors only"],go:"api",d:"Its own role: signs the Transcribe address, saves the transcript, asks ClipSensei for suggestions, builds and publishes the quiz. The only function that may ADD class-quiz answer keys."},
+    {i:"lambda",x:620,y:450,l:["marking function","live answers · class quizzes"],go:"api",d:"Marks live answers and class-quiz answers with exactly the same ClipSensei code as practice. Reads answer keys, never writes them."},
+    {i:"bedrock",x:860,y:325,l:["Amazon Bedrock","ClipSensei"],go:"clipsensei",d:"Every 5 minutes: key-topic questions from the new talk, plus questions learners asked aloud. At the end: the class quiz. And it marks every answer, key idea by key idea."},
+    {i:"ddb",x:1060,y:460,l:["DynamoDB","sessions · quizzes · keys"],go:"data",d:"Session, suggestions and answers (TTL 3 days); the transcript in its own partition so polling never reads it; published quizzes stay, with their answers in the separate answer-keys table."},
     {i:"cognito",x:430,y:575,l:["Cognito"],d:"Instructor or learner, from the token's groups."}],
   edges:[
-    {p:[[85,170],[195,170],[195,310],[222,310]],t:"start · draft · ask · close",lx:140,ly:161,s:"1",sx:195,sy:240},
-    {p:[[85,470],[195,470],[195,330],[222,330]],t:"join · answer",lx:140,ly:461,s:"3",sx:195,sy:400},
+    {p:[[55,170],[55,115],[390,115]],t:"call audio (WebSocket) · text back",lx:230,ly:106,s:"1",sx:55,sy:140},
+    {p:[[85,200],[195,200],[195,310],[222,310]],t:"suggest · ask · publish",lx:150,ly:191},
+    {p:[[85,470],[195,470],[195,330],[222,330]],t:"join · answer · ask",lx:150,ly:461,s:"3",sx:195,sy:400},
     {p:[[280,320],[400,320]],t:"HTTPS",lx:340,ly:311},
-    {p:[[460,320],[590,320]],t:"poll every 2.5 s",lx:525,ly:311,s:"4",sx:525,sy:338},
+    {p:[[460,310],[540,310],[540,200],[590,200]],t:"instructor only",lx:545,ly:191,s:"2",sx:540,sy:255},
+    {p:[[460,330],[540,330],[540,450],[590,450]],t:"poll every 2.5 s",lx:545,ly:441,s:"4",sx:540,sy:390},
     {p:[[430,404],[430,549]],t:"check token",lx:440,ly:470,a:"start",dash:true},
-    {p:[[650,310],[760,310],[760,170],[870,170]],t:"draft questions · mark answers",lx:770,ly:270,a:"start",s:"2",sx:760,sy:215},
-    {p:[[650,330],[760,330],[760,470],[870,470]],t:"session · answers",lx:770,ly:380,a:"start",s:"5",sx:760,sy:425}],
-  notes:[{x:940,y:590,t:"Separate from practice: live answers never touch dojo points, belts or reviews. Polling, not WebSockets: for 10-20 learners it feels instant and is far simpler."}],
-  steps:["The instructor starts a session and gets a join code; they paste the class notes or slides.",
-    "ClipSensei drafts the questions (the instructor edits them), and later marks each answer.",
-    "Learners join with the code and answer each question on their own device before the countdown, kept on the server's clock, runs out.",
-    "Every screen asks for the latest state every 2.5 seconds; a learner only ever gets the question and their own result.",
-    "Answers and scores are saved; the instructor sees how many got each key idea and, if shared, the leaderboard. Sessions expire after 3 days."]}
+    {p:[[650,210],[760,210],[760,315],[830,315]],t:"suggest · build the quiz",lx:770,ly:260,a:"start"},
+    {p:[[650,440],[760,440],[760,335],[830,335]],t:"mark answers",lx:770,ly:400,a:"start"},
+    {p:[[650,190],[1060,190],[1060,430]],t:"transcript · suggestions · quiz + keys",lx:850,ly:181,s:"5",sx:1060,sy:300},
+    {p:[[650,460],[1030,460]],t:"session · answers · results",lx:850,ly:451}],
+  notes:[{x:940,y:590,t:"Live answers never touch dojo points, belts or reviews. Nothing is recorded; sessions and transcripts expire after 3 days, published class quizzes stay."}],
+  steps:["The instructor shares the Meet tab with its audio: it streams straight from their browser to Amazon Transcribe, which sends the words back.",
+    "Every 10 seconds the finished lines go to the listen function; every 5 minutes ClipSensei suggests key-topic questions and spots questions learners asked aloud. The instructor taps Ask now, Save for quiz or Skip.",
+    "Learners join with the code and answer each question on their own device before the countdown runs out; they can also type a question.",
+    "Every screen polls every 2.5 seconds; a learner only ever gets the question and their own result, marked by ClipSensei in seconds.",
+    "At the end ClipSensei builds the class quiz from the saved, learners' and key-topic questions; the instructor publishes it and learners practise it afterwards."]}
 
 };
 const ORDER = ["overview","front-door","api","pipeline","clipsensei","notifications","data","operate","live"];
@@ -438,7 +445,7 @@ function matrix(m){
     s += `<g class="node${c[3]?" link":""}" data-k="col${i}" ${c[3]?`data-go="${c[3]}" tabindex="0" role="button"`:""}><image href="${IC[c[1]]}" x="${cx[i]-17}" y="70" width="34" height="34"/>${c[3] ? hint(cx[i],87,34) : ""}${T(cx[i],120,c[2],"t t2")}</g>`;
   });
   m.rows.forEach((r,j) => {
-    const y = 160 + j*62;
+    const y = 160 + j*(m.step||62);
     s += `<line class="rowline" x1="${m.x-30}" x2="1150" y1="${y+35}" y2="${y+35}"/>`;
     s += `<path class="edge" d="M430 330 L495 330 L495 ${y} L${m.x-24} ${y}" marker-end="url(#ah)"/>`;
     s += `<g class="node" data-k="row${j}"><image href="${IC.lambda}" x="${m.x-20}" y="${y-20}" width="40" height="40"/>${T(m.x+28,y-3,r[0],"t t1","start")}${T(m.x+28,y+13,r[1],"t t2","start")}</g>`;
@@ -455,7 +462,8 @@ const MATRIX_DESC = {
   row5:"insights: per-idea stats with a ClipSensei note, and the class leaderboard per course (instructors only).",
   row6:"notifications: the bell's latest 20 and unread count; mark as read.",
   row7:"me: the signed-in user's profile and running dojo points total for the header.",
-  col0:"App table: everything except the answers.", col1:"Answer keys: only three functions may read it.",
+  row8:"live listen (instructors only): signs a 5-minute Amazon Transcribe streaming address, saves what was said, asks ClipSensei for questions, and builds and publishes the class quiz. It may only PUT class-quiz answer keys (QUIZ#...), never read a lesson's.",
+  col0:"App table: everything except the answers.", col1:"Answer keys: only three API functions may read it; live listen may only add class-quiz keys.",
   col2:"Bedrock / ClipSensei. Click to zoom in.", col3:"The custom event bus. Click to zoom in.", col4:"Uploads bucket (presigned POST only). Click to see the pipeline."};
 
 // ---------- render ----------

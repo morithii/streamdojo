@@ -116,7 +116,8 @@ def test_learner_facing_code_cannot_read_answer_keys():
     resources = load_template()["Resources"]
     readers = [name for name, r in resources.items()
                if r["Type"] == "AWS::Serverless::Function" and "AnswerKeysTable" in str(r["Properties"].get("Policies", ""))]
-    assert sorted(readers) == ["CleanupFunction", "EducatorFunction", "GenerateObjectivesFunction", "InsightsFunction", "MarkingFunction"]
+    assert sorted(readers) == ["CleanupFunction", "EducatorFunction", "GenerateObjectivesFunction", "InsightsFunction",
+                               "ListenFunction", "MarkingFunction"]
     # the cleanup function only ever deletes keys of a DELETED video - and it isn't reachable from the API
     cleanup = resources["CleanupFunction"]["Properties"]
     assert "Api" not in str(cleanup["Events"])
@@ -344,3 +345,26 @@ def test_reprocess_never_reads_the_original_upload():
     asl = json.loads((TEMPLATE.parent / "statemachine" / "process_video.asl.json").read_text())
     targets = {c["Next"] for c in asl["States"]["ReprocessRoute"]["Choices"]}
     assert "ParseUploadEvent" not in targets
+
+
+def _statements(name):
+    return load_template()["Resources"][name]["Properties"]["Policies"][0]["Statement"]
+
+
+def test_live_listen_is_instructor_only_and_can_only_add_quiz_keys():
+    # Listening along has its own role: it may PUT class-quiz keys (QUIZ#...), never read or change a lesson's keys
+    keys = [s for s in _statements("ListenFunction") if "AnswerKeysTable" in str(s["Resource"])]
+    assert len(keys) == 1 and keys[0]["Action"] == "dynamodb:PutItem"
+    assert keys[0]["Condition"]["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] == ["QUIZ#*"]
+    # the marking function still only READS keys, and it can't open a Transcribe stream
+    marking = str(_statements("MarkingFunction"))
+    assert "transcribe:" not in marking
+    assert [s["Action"] for s in _statements("MarkingFunction") if "AnswerKeysTable" in str(s["Resource"])] == ["dynamodb:GetItem"]
+
+
+def test_the_page_may_stream_audio_to_transcribe_and_nowhere_else_new():
+    csp = load_template()["Resources"]["SecurityHeadersPolicy"]["Properties"]["ResponseHeadersPolicyConfig"][
+        "SecurityHeadersConfig"]["ContentSecurityPolicy"]["ContentSecurityPolicy"]["Fn::Sub"]
+    connect = [d for d in csp.split(";") if d.strip().startswith("connect-src")][0]
+    assert "wss://transcribestreaming.${AWS::Region}.amazonaws.com:8443" in connect
+    assert "wss://*" not in connect and " * " not in connect

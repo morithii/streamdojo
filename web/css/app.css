@@ -727,3 +727,23 @@ a.btn { display: inline-block; text-decoration: none; margin-top: 1rem; }
 .live-verdicts { display: grid; gap: 0.35rem; margin-top: 0.5rem; }
 .live-verdict { display: grid; grid-template-columns: 1fr auto; gap: 0.6rem; align-items: center; font-size: 0.9rem; }
 .live-verdict select { background: var(--panel); color: inherit; border: 1px solid var(--line); border-radius: 6px; padding: 0.2rem 0.4rem; }
+
+/* Live Dojo listens along: the listening card, ClipSensei's suggestions, typed questions, the class quiz */
+.live-listen .status.on { color: var(--good); font-weight: 700; }
+.live-card > .status:empty, .live-caption:empty { display: none; }
+.live-caption { margin: 0; min-height: 1.5em; color: var(--muted); font-style: italic; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.live-suggest-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.8rem; }
+.live-suggest-list > li { border: 1px solid var(--line); border-radius: var(--radius); padding: 0.8rem 1rem; display: grid; gap: 0.4rem; }
+.live-suggest-list > li.saved { border-color: var(--good); }
+.live-suggest-q { margin: 0; font-weight: 600; }
+.live-suggest-list details ul { margin: 0.3rem 0; padding-left: 1.2rem; }
+.tag.student { border-color: var(--accent); color: var(--accent); }
+.tag.ok { border-color: var(--good); color: var(--good); }
+.live-ask summary { cursor: pointer; font-weight: 600; }
+.live-ask[open] { gap: 0.6rem; }
+.live-quizzes { margin-top: 0.25rem; }
+.live-quiz-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.5rem; }
+.live-quiz-list li { display: flex; flex-wrap: wrap; gap: 0.3rem 0.8rem; align-items: baseline; }
+.live-quiz-list a { color: var(--text); font-weight: 600; }
+.live-quizbuilder .field input { width: 100%; }
+.live-entry.single ~ .live-quizzes { max-width: 560px; }
