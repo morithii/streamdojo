@@ -319,3 +319,28 @@ def test_the_custom_domain_is_optional_and_tls12_when_used():
         assert t["Resources"][record]["Condition"] == "HasDnsZone"
     callbacks = str(t["Resources"]["UserPoolClient"]["Properties"]["CallbackURLs"])
     assert "DomainName" in callbacks
+
+
+def test_uploads_age_into_cheaper_storage():
+    rules = {r["Id"]: r for r in load_template()["Resources"]["UploadBucket"]["Properties"]["LifecycleConfiguration"]["Rules"]}
+    ageing = rules["AgeOriginals"]
+    assert ageing["Prefix"] == "raw/"
+    assert [(t["StorageClass"], t["TransitionInDays"]) for t in ageing["Transitions"]] == [("STANDARD_IA", 60), ("GLACIER", 180)]
+    assert ageing["NoncurrentVersionExpiration"]["NoncurrentDays"] == 30
+    assert rules["AbortIncompleteUploads"]["AbortIncompleteMultipartUpload"]["DaysAfterInitiation"] == 7
+
+
+def test_streamed_media_never_goes_to_glacier():
+    # CloudFront must be able to read every lesson instantly, so only Intelligent-Tiering is allowed
+    rules = load_template()["Resources"]["ProcessedBucket"]["Properties"]["LifecycleConfiguration"]["Rules"]
+    classes = {t["StorageClass"] for r in rules for t in r.get("Transitions", [])}
+    assert classes == {"INTELLIGENT_TIERING"}
+    assert all(r["Status"] == "Enabled" for r in rules)
+
+
+def test_reprocess_never_reads_the_original_upload():
+    # The uploads lifecycle relies on this: a re-process enters the pipeline past MediaConvert
+    import json
+    asl = json.loads((TEMPLATE.parent / "statemachine" / "process_video.asl.json").read_text())
+    targets = {c["Next"] for c in asl["States"]["ReprocessRoute"]["Choices"]}
+    assert "ParseUploadEvent" not in targets

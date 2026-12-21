@@ -237,6 +237,7 @@ The static diagrams are one editable [draw.io](https://www.drawio.com) file, [`d
 | **AWS SAM** | Concise serverless resources on CloudFormation | CDK or Terraform first (a Terraform version is planned) |
 | **Plain HTML, CSS and JavaScript** | No build step; the focus is the cloud architecture | React (planned) |
 | **Live Dojo by polling** | 10-20 learners every 2.5 s is cheap and robust; reuses the marking function | API Gateway WebSockets: more moving parts for a small class (the upgrade path) |
+| **S3 lifecycle rules by access pattern** | Originals are read once, so they move to Standard-IA at 60 days and Glacier at 180; streamed lessons use Intelligent-Tiering, never Glacier, so playback stays instant | One rule for every bucket: Glacier would break playback |
 | **Scanners gate the deploy** | A secret, a vulnerable package or a risky template setting stops the release, not a person's memory | Scanning only on a schedule: problems are already live |
 
 ## Security
@@ -292,7 +293,7 @@ Branch protection, push protection, CodeQL and Dependabot are always on in GitHu
 
 ## Cost
 
-Almost no fixed cost: when nobody's using it, StreamDojo costs a few dollars a month (a KMS key, the dashboard and alarms). Everything else is pay-per-use.
+Almost no fixed cost: when nobody's using it, StreamDojo costs a few dollars a month (a KMS key, the dashboard and alarms). Everything else is pay-per-use. Storage gets cheaper as it ages: S3 lifecycle rules move original uploads to Standard-IA and then Glacier, lessons nobody is watching drop to a cheaper Intelligent-Tiering tier, and half-finished uploads are cleaned up after 7 days.
 
 <details>
 <summary><b>Cost to process one 10-minute lesson</b> (about $2)</summary>
@@ -423,7 +424,8 @@ This version is deliberately scoped:
 - [ ] **Protect the videos:** CloudFront signed cookies after sign-in, then AES-128 encrypted HLS
 - [x] **Custom domain:** streamdojo.cloudclub.io (Route 53 subdomain delegated from the cloudclub.io account, ACM certificate in us-east-1, TLS 1.2+)
 - [ ] **Disaster recovery:** S3 cross-region replication, AWS Backup, a tested recovery runbook
-- [ ] **Optimizations:** S3 lifecycle rules, Bedrock prompt caching, Lambda Power Tuning
+- [x] **S3 lifecycle rules:** originals to Standard-IA (60 days) and Glacier (180 days); streamed media to Intelligent-Tiering
+- [ ] **Optimizations:** Bedrock prompt caching, Lambda Power Tuning
 - [ ] **Multi-tenancy:** a separate space per instructor or school
 - [ ] **Terraform version** alongside SAM
 - [ ] **Search across lessons** (RAG over transcripts) and a React frontend

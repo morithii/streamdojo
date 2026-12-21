@@ -372,6 +372,24 @@ Resources:
               SSEAlgorithm: AES256          # SSE-S3: encrypted at rest, no KMS cost
       VersioningConfiguration:
         Status: Enabled                     # an overwritten or deleted original can be recovered
+      LifecycleConfiguration:
+        Rules:
+          # Originals are read once (MediaConvert) and never again: re-transcribe and redraft start
+          # from the processed audio. So they can move to cheaper storage as they age.
+          - Id: AgeOriginals
+            Status: Enabled
+            Prefix: raw/
+            Transitions:
+              - StorageClass: STANDARD_IA   # about 45% cheaper; still instant to read
+                TransitionInDays: 60
+              - StorageClass: GLACIER       # about 80% cheaper again; a restore takes minutes to hours
+                TransitionInDays: 180
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 30            # a replaced or deleted original can be recovered for 30 days
+          - Id: AbortIncompleteUploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7        # an upload abandoned halfway stops costing money
       NotificationConfiguration:
         EventBridgeConfiguration:
           EventBridgeEnabled: true          # "Object Created" events go to EventBridge (used in Step 6)
@@ -494,6 +512,21 @@ Resources:
         ServerSideEncryptionConfiguration:
           - ServerSideEncryptionByDefault:
               SSEAlgorithm: AES256
+      LifecycleConfiguration:
+        Rules:
+          # Learners stream these files at any time, so never Glacier (playback would break).
+          # Intelligent-Tiering moves lessons nobody has watched for a while to a cheaper tier
+          # and back again on the next view, with no retrieval fee.
+          - Id: TierQuietLessons
+            Status: Enabled
+            Prefix: processed/
+            Transitions:
+              - StorageClass: INTELLIGENT_TIERING
+                TransitionInDays: 30
+          - Id: AbortIncompleteUploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
 
   ProcessedBucketPolicy:
     Type: AWS::S3::BucketPolicy
