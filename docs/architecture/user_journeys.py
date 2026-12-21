@@ -33,14 +33,14 @@ LANES = [
         ("5. Spaced reviews", ["back in 1 → 3 → 7 → 14 → 30 days", "more points after a longer gap"], "DynamoDB schedule (GSI)"),
         ("6. Belt grading", ["timed exam on the whole course,", "white → black, one belt each"], "Lambda · Bedrock verdict · bell"),
      ]},
-    {"name": "LIVE DOJO  -  questions during a live class (Zoom or in the room)", "ink": "#5b3fa8", "edge": "#8a63d2", "fill": "#f4f0fc", "line": "#cdbff0",
+    {"name": "LIVE DOJO  -  listens along to a live class (Google Meet, Zoom or in the room)", "ink": "#5b3fa8", "edge": "#8a63d2", "fill": "#f4f0fc", "line": "#cdbff0",
      "steps": [
-        ("1. Start a session", ["6-character join code", "for the projector or chat"], "Lambda · DynamoDB (TTL 3 days)"),
-        ("2. Questions drafted", ["from the class notes;", "edit or write your own"], "Bedrock (ClipSensei)"),
-        ("3. Learners join", ["on their phones or laptops,", "with the code or a link"], "Cognito · CloudFront"),
-        ("4. Ask a question", ["60-120 s countdown on", "the server's clock"], "API polling every 2.5 s"),
-        ("5. Marked live", ["each learner sees only", "their own feedback"], "same ClipSensei marking"),
-        ("6. Class results", ["how many got each idea,", "leaderboard if shared"], "Lambda · DynamoDB"),
+        ("1. Start & listen", ["join code; share the Meet tab", "with its audio"], "Transcribe streaming · DynamoDB (TTL)"),
+        ("2. Questions suggested", ["key topics + learners'", "spoken (or typed) questions"], "Bedrock (ClipSensei) every 5 min"),
+        ("3. Ask now", ["60-120 s countdown on", "the server's clock"], "Cognito · API polling every 2.5 s"),
+        ("4. Marked live", ["each learner sees only", "their own feedback"], "same ClipSensei marking"),
+        ("5. Class results", ["how many got each idea,", "leaderboard if shared"], "Lambda · DynamoDB"),
+        ("6. Class quiz", ["built from the whole class;", "practised afterwards"], "Bedrock · answer-keys table"),
      ]},
 ]
 
@@ -112,10 +112,10 @@ g3 = (BAND[1][1] + BAND[2][0]) / 2
 handoff([(cx(4), bottom(1)), (cx(4), g3), (cx(2), g3), (cx(2), bottom(1))],
         "new question wording", (cx(3), g3), colour="#2ec4b6")
 
-# Live Dojo loop: ask the next question
+# Live Dojo loop: keep listening, ask the next question
 g4 = bottom(2) - 0.55
-handoff([(cx(5), bottom(2)), (cx(5), g4), (cx(3), g4), (cx(3), bottom(2))],
-        "next question", (cx(4), g4), colour="#8a63d2")
+handoff([(cx(4), bottom(2)), (cx(4), g4), (cx(1), g4), (cx(1), bottom(2))],
+        "keep listening · next question", (cx(2.5), g4), colour="#8a63d2")
 
 # Legend
 ax.plot([LEFT + 0.1, LEFT + 0.8], [1.65, 1.65], color="#555555", lw=2.2)

@@ -166,7 +166,7 @@ Live answers never touch dojo points, belts or reviews, and every session (with 
 2. **Sign in:** the site sends instructors and learners to the same Cognito user pool's Hosted UI, straight from the browser. Cognito returns an authorization code, which the browser exchanges for tokens using PKCE. The group they're in, Instructors or Learners, decides what the API lets them do, in the app and in Live Dojo.
 3. **`/api/*` + token:** every API call carries the token, and CloudFront sends it to API Gateway.
 4. **Validate JWT:** API Gateway's Cognito authorizer checks the token's signature against Cognito's published signing keys and rejects any request without a valid token before code runs.
-5. **Invoke:** Lambda functions handle the catalogue, practice, marking, instructor review, insights and Live Dojo. Functions with role-specific actions check the caller's Cognito group (Instructors or Learners) first: Cognito says who you are, the function decides what you may do.
+5. **Invoke:** Lambda functions handle the catalogue, practice, marking, instructor review, insights and Live Dojo (with an instructor-only function for listening along). Functions with role-specific actions check the caller's Cognito group (Instructors or Learners) first: Cognito says who you are, the function decides what you may do.
 6. **Read / write:** lessons, attempts, schedules and belts live in the app table. The answer keys live in a separate, IAM-isolated table that only the functions that need them can reach (Live Dojo's listen function may only add class-quiz keys), so learner-facing functions have no permission to read them.
 7. **Mark answers:** ClipSensei (Amazon Bedrock, EU inference profile) marks each answer against the instructor's key ideas.
 
@@ -176,6 +176,11 @@ Live answers never touch dojo points, belts or reviews, and every session (with 
 9. **Start:** the S3 *Object Created* event starts a Step Functions run. It moderates the video (Rekognition), transcodes it to HLS (MediaConvert), creates subtitles (Transcribe) and translates them (Translate), writing the results to the processed-media bucket and the lesson's status to DynamoDB.
 10. **Draft questions:** a Lambda asks ClipSensei to draft the questions, key ideas and lesson plan.
 11. **Draft ready:** an event on StreamDojo's custom EventBridge bus triggers the Notify Lambda, which emails the instructor (SES) and rings the in-app bell. The API functions publish their lesson events to the same bus.
+
+**Path C · Live Dojo listens along** (shown in view 7 of the interactive version)
+
+12. **Listen:** the instructor's browser shares the Meet/Zoom tab's audio (plus their microphone) and streams it over a WebSocket **straight to Amazon Transcribe streaming**, using a 5-minute address signed by the instructor-only listen Lambda. Finished lines go to the session in DynamoDB every 10 seconds.
+13. **Suggest and curate:** every 5 minutes the listen Lambda asks ClipSensei for key-topic questions and for questions learners asked aloud; at the end it builds the class quiz, whose answers it writes to the answer-keys table (its only write there). Learners then practise the quiz through the marking function, like any other answer.
 
 Arrows without a number (DNS alias, lesson status, API events, video output) support one of the numbered steps. The *Security, observability & cost* box applies to every component rather than being a step.
 
@@ -217,6 +222,7 @@ Events that can't be delivered after retries wait in a dead-letter queue per rul
 |---|---|---|
 | Front door | Route 53, ACM, CloudFront, Cognito | One HTTPS address, streamdojo.cloudclub.io, for the site (`/`), API (`/api`) and video (`/media`) with security headers (CSP, HSTS); PKCE sign-in; groups are roles |
 | API | API Gateway, Lambda (Python 3.12, arm64) | Catalogue, practice, reviews, gradings, instructor review, subtitles and vocabulary, insights, leaderboard, notifications, **Live Dojo** |
+| Live Dojo | Amazon Transcribe streaming (WebSocket from the browser), Lambda, Bedrock, DynamoDB (TTL) | Listens along to the class, suggests questions (including learners' spoken ones), marks live answers, builds the class quiz |
 | Video pipeline | S3, EventBridge, Step Functions, MediaConvert, Rekognition, Transcribe, Translate | Upload → HLS → safety check → subtitles (any spoken language, versioned) → ClipSensei's draft; re-process on demand |
 | ClipSensei | Amazon Bedrock, Claude Haiku 4.5 via an EU inference profile | Drafts lessons, notes and lesson plans, checks subtitle lines, translates what Translate can't, marks answers (also live), writes grading verdicts and instructor summaries |
 | Events | EventBridge custom bus, SQS dead-letter queues, SES | Draft ready, published, rejected, belt awarded → in-app bell and email |
@@ -294,7 +300,7 @@ Branch protection, push protection, CodeQL and Dependabot are always on in GitHu
 - **Observability:** structured JSON logs, X-Ray tracing on every function and the API, and a CloudWatch dashboard.
 - **Alarms** (email via SNS): failed pipeline runs, dead-letter queue messages, API 5xx errors, Lambda errors and Bedrock throttling.
 - **Budget:** an AWS Budget alerts at 80% of actual and 100% of forecast monthly spend.
-- **Tests:** 294 tests cover every Lambda function with fake AWS clients, the SAM template's security settings, the pipeline's security rules, and the frontend (every page script must parse as a browser module; no browser pop-ups).
+- **Tests:** 319 tests cover every Lambda function with fake AWS clients, the SAM template's security settings, the pipeline's security rules, and the frontend (every page script must parse as a browser module; no browser pop-ups).
 
 ## Cost
 
@@ -316,7 +322,7 @@ Indicative AWS list prices; London is slightly higher.
 | Bedrock: draft the questions | < $0.01 |
 | **Total** | **about $2** |
 
-Marking one learner answer with Claude Haiku 4.5 costs well under a cent. The biggest levers if costs grow: make the safety check optional for trusted instructors and translate only the languages a course needs.
+Marking one learner answer with Claude Haiku 4.5 costs well under a cent. Listening along to a live class costs roughly $0.60-1.50 per hour (Transcribe streaming, priced per second, plus a few ClipSensei calls). The biggest levers if costs grow: make the safety check optional for trusted instructors and translate only the languages a course needs.
 
 </details>
 
