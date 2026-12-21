@@ -51,6 +51,36 @@ class Table:
         self.items[(Key["PK"], Key["SK"])]["score"] += ExpressionAttributeValues[":p"]
 
 
+class Dynamo:
+    """Fake low-level DynamoDB client: just transact_write_items, applied to the fake Table - all or nothing."""
+    def __init__(self, table):
+        self.table, self.transactions = table, 0
+
+    def transact_write_items(self, TransactItems):
+        from boto3.dynamodb.types import TypeDeserializer
+        des = TypeDeserializer()
+        plain = lambda d: {k: des.deserialize(v) for k, v in d.items()}            # noqa: E731
+        staged = {}
+        for op in TransactItems:
+            u = op["Update"]
+            key = plain(u["Key"]); k = (key["PK"], key["SK"])
+            item = dict(staged.get(k) or self.table.items.get(k) or key)
+            values, names = plain(u.get("ExpressionAttributeValues", {})), u.get("ExpressionAttributeNames", {})
+            if u.get("ConditionExpression") == "#st = :expect" and item.get("status") != values[":expect"]:
+                raise RuntimeError("TransactionCanceledException: ConditionalCheckFailed")
+            expr = u["UpdateExpression"]
+            if expr.startswith("SET "):
+                for part in expr[4:].split(", "):
+                    name, value = part.split(" = ")
+                    item[names.get(name, name)] = values[value]
+            elif expr == "ADD score :d":
+                item["score"] = int(item.get("score", 0)) + int(values[":d"])
+            staged[k] = item
+        for k, item in staged.items():
+            self.table.items[k] = json.loads(json.dumps(item, default=int))
+        self.transactions += 1
+
+
 class Bedrock:
     """Drafts two questions; marks an answer as covering p1 only when it mentions 'edge'."""
     def __init__(self):
@@ -81,7 +111,7 @@ def setup(start=datetime(2026, 12, 6, 10, 0, tzinfo=timezone.utc)):
     m = load()
     m.TABLE_NAME = "app"
     table = Table()
-    m._clients = {"table:app": table, "bedrock-runtime": Bedrock()}
+    m._clients = {"table:app": table, "bedrock-runtime": Bedrock(), "dynamodb": Dynamo(table)}
     clock = {"now": start}
     m.utcnow = lambda: clock["now"]
     return m, table, clock
@@ -145,13 +175,15 @@ def test_a_live_question_from_ask_to_marked_answers():
     assert "modelAnswer" not in json.dumps(view)                                          # no answers before answering
     clock["now"] += timedelta(seconds=12)
     status, mine = call(m, ANA, "POST", "/live/{code}/answer", code, {"index": 1, "answer": "Copies sit at the edge near you"})
-    assert status == 200 and mine["stars"] == 1 and mine["points"] == 10 + 4 and mine["modelAnswer"]
+    assert status == 200 and mine["status"] == "MARKED" and mine["stars"] == 1 and mine["points"] == 10   # no speed bonus by default
+    assert mine["modelAnswer"] == "" and mine["modelAnswerLater"]       # not while classmates are still writing
     assert call(m, ANA, "POST", "/live/{code}/answer", code, {"index": 1, "answer": "again"})[0] == 409   # one answer each
     call(m, BEN, "POST", "/live/{code}/answer", code, {"index": 1, "answer": "It is faster"})
     # the instructor sees everyone; a learner sees only their own
     _, host = call(m, HOST, "GET", "/live/{code}", code)
     assert host["isHost"] and host["answered"] == 2 and host["players"] == ["Ana", "Ben"]
-    assert host["pointCounts"][0]["covered"] == 1 and host["leaderboard"][0] == {"name": "Ana", "score": 14}
+    assert host["pointCounts"][0]["covered"] == 1 and host["leaderboard"][0] == {"name": "Ana", "score": 10}
+    assert host["marked"] == 2 and host["marking"] == 0
     _, ben = call(m, BEN, "GET", "/live/{code}", code)
     assert ben["mine"]["answer"] == "It is faster" and "answers" not in ben and "leaderboard" not in ben
     # time runs out
@@ -184,3 +216,96 @@ def test_closing_a_question_stops_answers_and_an_ended_session_cant_be_joined():
     call(m, HOST, "POST", "/live/{code}/control", code, {"action": "end"})
     assert call(m, BEN, "POST", "/live/{code}/join", code)[0] == 404
     assert call(m, ANA, "GET", "/live/NOPE00", "NOPE00")[0] == 404
+
+
+# ---- after the second-opinion review: rounds, safe answers, timing, privacy, overrides ----
+
+def ready(m):
+    code = started(m)
+    call(m, HOST, "POST", "/live/{code}/draft", code, {"notes": NOTES})
+    call(m, ANA, "POST", "/live/{code}/join", code)
+    return code
+
+
+def test_asking_a_question_again_is_a_fresh_round():
+    m, _, _ = setup()
+    code = ready(m)
+    call(m, HOST, "POST", "/live/{code}/control", code, {"action": "start", "index": 1})
+    call(m, ANA, "POST", "/live/{code}/answer", code, {"index": 1, "answer": "no idea"})
+    call(m, HOST, "POST", "/live/{code}/control", code, {"action": "close"})
+    call(m, HOST, "POST", "/live/{code}/control", code, {"action": "start", "index": 1})          # ask it again
+    _, view = call(m, ANA, "GET", "/live/{code}", code)
+    assert view["mine"] is None and view["round"] == 2                                          # a clean slate
+    assert call(m, ANA, "POST", "/live/{code}/answer", code, {"index": 1, "answer": "the edge"})[0] == 200
+    _, host = call(m, HOST, "GET", "/live/{code}", code)
+    assert host["answered"] == 1 and host["questions"][0]["answered"] == 1
+
+
+def test_the_model_answer_appears_only_after_the_question_closes():
+    m, _, _ = setup()
+    code = ready(m)
+    call(m, HOST, "POST", "/live/{code}/control", code, {"action": "start", "index": 1})
+    call(m, ANA, "POST", "/live/{code}/answer", code, {"index": 1, "answer": "the edge"})
+    assert call(m, ANA, "GET", "/live/{code}", code)[1]["mine"]["modelAnswer"] == ""
+    call(m, HOST, "POST", "/live/{code}/control", code, {"action": "close"})
+    assert call(m, ANA, "GET", "/live/{code}", code)[1]["mine"]["modelAnswer"].startswith("CloudFront")
+
+
+def test_ending_never_publishes_the_leaderboard_unless_shared():
+    m, _, _ = setup()
+    code = ready(m)
+    call(m, HOST, "POST", "/live/{code}/control", code, {"action": "end"})
+    assert "leaderboard" not in call(m, ANA, "GET", "/live/{code}", code)[1]
+
+
+def test_marks_and_points_are_saved_together_and_a_failed_marking_keeps_the_answer():
+    m, table, _ = setup()
+    code = ready(m)
+    call(m, HOST, "POST", "/live/{code}/control", code, {"action": "start", "index": 1})
+    call(m, ANA, "POST", "/live/{code}/answer", code, {"index": 1, "answer": "the edge"})
+    assert m._clients["dynamodb"].transactions == 1 and table.items[(f"LIVE#{code}", "PLAYER#u1")]["score"] == 10
+    m._clients["bedrock-runtime"].converse = lambda **kw: (_ for _ in ()).throw(RuntimeError("Bedrock down"))
+    status, mine = call(m, BEN, "POST", "/live/{code}/answer", code, {"index": 1, "answer": "faster"})
+    assert status == 200 and mine["status"] == "UNMARKED" and mine["answer"] == "faster"
+    _, host = call(m, HOST, "GET", "/live/{code}", code)
+    assert host["unmarked"] == 1 and host["answered"] == 2 and host["marked"] == 1
+
+
+def test_a_duplicate_submission_is_refused_before_paying_for_marking():
+    m, table, _ = setup()
+    code = ready(m)
+    call(m, HOST, "POST", "/live/{code}/control", code, {"action": "start", "index": 1})
+    table.items[(f"LIVE#{code}", "ANSWER#0001#u1")] = {"PK": f"LIVE#{code}", "SK": "ANSWER#0001#u1", "status": "PENDING",
+                                                       "answer": "x", "round": 1, "index": 1, "answeredAt": "t"}
+    calls = len(m._clients["bedrock-runtime"].calls)
+    assert call(m, ANA, "POST", "/live/{code}/answer", code, {"index": 1, "answer": "again"})[0] == 409
+    assert len(m._clients["bedrock-runtime"].calls) == calls                                    # no second marking
+
+
+def test_more_time_and_an_optional_speed_bonus():
+    m, _, clock = setup()
+    code = ready(m)
+    call(m, HOST, "POST", "/live/{code}/control", code, {"action": "speed", "on": True})
+    call(m, HOST, "POST", "/live/{code}/control", code, {"action": "start", "index": 1})
+    _, out = call(m, HOST, "POST", "/live/{code}/control", code, {"action": "extend", "seconds": 60})
+    assert out["endsAt"] == "2026-12-06T10:02:00Z"                                              # 60 s + 60 s
+    clock["now"] += timedelta(seconds=90)                                                       # past the original time
+    _, mine = call(m, ANA, "POST", "/live/{code}/answer", code, {"index": 1, "answer": "the edge"})
+    assert mine["points"] == 10 + 2                                     # 30 of 60 s left -> half the 5-point bonus, rounded
+
+
+def test_the_instructor_corrects_a_mark_and_the_score_follows():
+    m, table, _ = setup()
+    code = ready(m)
+    call(m, HOST, "POST", "/live/{code}/control", code, {"action": "start", "index": 1})
+    call(m, ANA, "POST", "/live/{code}/answer", code, {"index": 1, "answer": "Copies sit at the edge near you"})   # 1 star
+    status, out = call(m, HOST, "POST", "/live/{code}/control", code,
+                       {"action": "override", "learner": "u1", "pointId": "p2", "verdict": "covered"})
+    assert status == 200 and out["stars"] == 3 and out["points"] == 30
+    assert table.items[(f"LIVE#{code}", "PLAYER#u1")]["score"] == 30
+    answer = table.items[(f"LIVE#{code}", "ANSWER#0001#u1")]
+    assert answer["overridden"] and [r["verdict"] for r in answer["pointResults"]] == ["covered", "covered"]
+    assert call(m, ANA, "POST", "/live/{code}/control", code,
+                {"action": "override", "learner": "u1", "pointId": "p2", "verdict": "missing"})[0] == 403
+    assert call(m, HOST, "POST", "/live/{code}/control", code,
+                {"action": "override", "learner": "u1", "pointId": "p9", "verdict": "covered"})[0] == 400

@@ -201,23 +201,103 @@ class Live:
         action = body.get("action")
         if action == "share":
             session["share"] = bool(body.get("share"))
+        elif action == "speed":                          # speed bonus: off by default (it rewards typing, not understanding)
+            session["speedBonus"] = bool(body.get("on"))
         elif action == "start":
             index = body.get("index")
             if not isinstance(index, int) or not 1 <= index <= int(session.get("questionCount") or 0):
                 return self.m.response(400, {"message": "Choose a question to ask"})
             question = self._get(code, self._q(index))
-            session.update(status="QUESTION", current=index, startedAt=self.m.iso(now),
+            # Every ask is a new ROUND: asking a question again is a fresh attempt, never "you've already answered"
+            round_no = int(session.get("round") or 0) + 1
+            session.update(status="QUESTION", current=index, round=round_no, startedAt=self.m.iso(now),
                            endsAt=self.m.iso(now + timedelta(seconds=int(question["seconds"]))))
+            question["lastRound"] = round_no
+            self._put(question)
+        elif action == "extend":                          # more time for the class: +30 s, +60 s...
+            extra = body.get("seconds")
+            if session["status"] != "QUESTION" or not isinstance(extra, int) or not 10 <= extra <= 300:
+                return self.m.response(400, {"message": "Add 10 to 300 seconds to an open question"})
+            ends = self._time(session["endsAt"])
+            session["endsAt"] = self.m.iso(max(ends, now) + timedelta(seconds=extra))
         elif action == "close":
             if session["status"] == "QUESTION":
                 session.update(status="REVIEW", endsAt=min(session["endsAt"], self.m.iso(now)))
         elif action == "end":
             session["status"] = "ENDED"
+        elif action == "override":
+            return self.override(code, session, body)
         else:
-            return self.m.response(400, {"message": "action is start, close, end or share"})
+            return self.m.response(400, {"message": "action is start, extend, close, end, share, speed or override"})
         self._put(session)
         return self.m.response(200, {"status": session["status"], "current": int(session.get("current") or 0),
-                                     "share": session["share"]})
+                                     "round": int(session.get("round") or 0), "endsAt": session.get("endsAt"),
+                                     "share": bool(session.get("share")), "speedBonus": bool(session.get("speedBonus"))})
+
+    def _time(self, iso):
+        return self.m.datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=self.m.timezone.utc)
+
+    def _points(self, session, question, stars, received):
+        """Stars x 10, plus an optional speed bonus worked out from when the answer ARRIVED (not when it was marked)."""
+        if not stars or not session.get("speedBonus"):
+            return stars * 10
+        seconds = int(question["seconds"])
+        left = max(0, min(seconds, int((self._time(session["endsAt"]) - received).total_seconds())))
+        return stars * 10 + round(5 * left / seconds)
+
+    def _finalise(self, code, answer_sk, user_id, fields, delta, expect):
+        """Save the marks AND move the score in ONE DynamoDB transaction, only if the answer is still in the state we read.
+        Either both happen or neither: an answer can never be marked without its points, or score twice."""
+        names, values, sets = {"#st": "status"}, {":expect": expect}, []
+        for i, (k, v) in enumerate(fields.items()):
+            names[f"#f{i}"], values[f":v{i}"] = k, v
+            sets.append(f"#f{i} = :v{i}")
+        ops = [{"Update": {"TableName": self.m.TABLE_NAME, "Key": self._ser({"PK": f"LIVE#{code}", "SK": answer_sk}),
+                           "UpdateExpression": "SET " + ", ".join(sets), "ConditionExpression": "#st = :expect",
+                           "ExpressionAttributeNames": names, "ExpressionAttributeValues": self._ser(values)}}]
+        if delta:
+            ops.append({"Update": {"TableName": self.m.TABLE_NAME,
+                                   "Key": self._ser({"PK": f"LIVE#{code}", "SK": f"PLAYER#{user_id}"}),
+                                   "UpdateExpression": "ADD score :d", "ExpressionAttributeValues": self._ser({":d": delta})}})
+        self.m.client("dynamodb").transact_write_items(TransactItems=ops)
+
+    @staticmethod
+    def _ser(values):
+        from boto3.dynamodb.types import TypeSerializer
+        ser = TypeSerializer()
+        return {k: ser.serialize(v) for k, v in values.items()}
+
+    def override(self, code, session, body):
+        """The instructor corrects ClipSensei: one key idea's verdict for one learner. Stars, points and the score follow."""
+        learner, point_id, verdict = body.get("learner"), body.get("pointId"), body.get("verdict")
+        round_no = body.get("round") if isinstance(body.get("round"), int) else int(session.get("round") or 0)
+        if verdict not in ("covered", "partial", "missing") or not isinstance(learner, str) or not isinstance(point_id, str):
+            return self.m.response(400, {"message": "Choose a learner, a key idea and covered, partial or missing"})
+        answer_sk = f"ANSWER#{round_no:04d}#{learner}"
+        item = self._get(code, answer_sk)
+        if not item or item.get("status") not in ("MARKED", "UNMARKED"):
+            return self.m.response(409, {"message": "That answer isn't marked yet"})
+        results = [dict(r) for r in item.get("pointResults") or []]
+        if not results:                                   # unmarked by ClipSensei: the instructor marks from scratch
+            question = self._get(code, self._q(int(item["index"])))
+            results = [{"pointId": p["pointId"], "point": p["text"], "verdict": "missing", "evidence": "", "confidence": "high"}
+                       for p in question["essentialPoints"]]
+        if point_id not in {r["pointId"] for r in results}:
+            return self.m.response(400, {"message": "No such key idea"})
+        for r in results:
+            if r["pointId"] == point_id:
+                r.update(verdict=verdict, confidence="instructor", overridden=True)
+        stars = self.m.stars_for(results, False, False)
+        old = int(item.get("points") or 0)
+        points = stars * 10 if not stars or not item.get("speedBonusAwarded") else stars * 10 + int(item.get("speedBonusAwarded"))
+        try:
+            self._finalise(code, answer_sk, learner, {"pointResults": results, "stars": stars, "points": points,
+                                                       "status": "MARKED", "overridden": True}, points - old, item["status"])
+        except Exception as error:                       # noqa: BLE001
+            if "ConditionalCheck" in str(error) or "TransactionCanceled" in str(error):
+                return self.m.response(409, {"message": "That answer just changed - try again"})
+            raise
+        return self.m.response(200, {"stars": stars, "points": points, "pointResults": results})
 
     # ---- learners -------------------------------------------------------------------------
     def join(self, code, user_id, name, now):
@@ -230,6 +310,9 @@ class Live:
         return self.m.response(200, {"code": code, "title": session["title"]})
 
     def answer(self, code, user_id, name, body, now):
+        """1. check it's in time (judged on ARRIVAL)  2. reserve it as PENDING - one per learner per round, before any
+        marking  3. ClipSensei marks  4. marks + points saved in one transaction. A dropped connection loses nothing:
+        the learner's screen picks the result up on its next poll."""
         code, session = self._session(code)
         if not session:
             return self.m.response(404, {"message": "No live session with that code"})
@@ -242,55 +325,65 @@ class Live:
             return self.m.response(400, {"message": "Write an answer first"})
         if not self._get(code, f"PLAYER#{user_id}"):
             self.join(code, user_id, name, now)
-        answer_key = {"PK": f"LIVE#{code}", "SK": f"ANSWER#{int(index):02d}#{user_id}"}
-        if self._t().get_item(Key=answer_key).get("Item"):
-            return self.m.response(409, {"message": "You've already answered this question"})
-        question = self._get(code, self._q(index))
-        marks, tokens = self.m.mark_with_clipsensei(question["question"], question["essentialPoints"], text)
-        results, needs_review = self.m.check_marks(question["essentialPoints"], marks, text)
-        stars = self.m.stars_for(results, False, False)
-        seconds = int(question["seconds"])
-        left = max(0, min(seconds, int((self.m.datetime.strptime(session["endsAt"], "%Y-%m-%dT%H:%M:%SZ").replace(
-            tzinfo=self.m.timezone.utc) - now).total_seconds())))
-        points = stars * 10 + (round(5 * left / seconds) if stars else 0)      # a little extra for answering quickly
-        item = {**answer_key, "index": index, "learnerSub": user_id, "name": name, "answer": text, "pointResults": results,
-                "feedback": _text(marks.get("feedback"), 500), "stars": stars, "points": points, "needsReview": needs_review,
-                "answeredAt": self.m.iso(now), "inputTokens": tokens.get("inputTokens", 0),
-                "outputTokens": tokens.get("outputTokens", 0), "expiresAt": self._expires(session)}
+        round_no = int(session.get("round") or 0)
+        answer_sk = f"ANSWER#{round_no:04d}#{user_id}"
         try:
-            self._put(item, new=True)                    # one answer per learner per question, even if they click twice
+            self._put({"PK": f"LIVE#{code}", "SK": answer_sk, "index": index, "round": round_no, "learnerSub": user_id,
+                       "name": name, "answer": text, "status": "PENDING", "answeredAt": self.m.iso(now),
+                       "pointResults": [], "stars": 0, "points": 0, "expiresAt": self._expires(session)}, new=True)
         except Exception as error:                       # noqa: BLE001
             if "ConditionalCheckFailed" in str(error):
                 return self.m.response(409, {"message": "You've already answered this question"})
             raise
-        if points:
-            self._t().update_item(Key={"PK": f"LIVE#{code}", "SK": f"PLAYER#{user_id}"}, UpdateExpression="ADD score :p",
-                                  ExpressionAttributeValues={":p": points})
-        return self.m.response(200, self._mine(item, question))
+        question = self._get(code, self._q(index))
+        try:
+            marks, tokens = self.m.mark_with_clipsensei(question["question"], question["essentialPoints"], text)
+        except Exception as error:                       # noqa: BLE001 - the answer is kept for the instructor to discuss
+            print(json.dumps({"level": "WARNING", "message": "live marking failed", "code": code, "error": str(error)}))
+            self._finalise(code, answer_sk, user_id, {"status": "UNMARKED"}, 0, "PENDING")
+            return self.m.response(200, self._mine(self._get(code, answer_sk), question, session))
+        results, needs_review = self.m.check_marks(question["essentialPoints"], marks, text)
+        stars = self.m.stars_for(results, False, False)
+        points = self._points(session, question, stars, now)
+        try:
+            self._finalise(code, answer_sk, user_id, {
+                "status": "MARKED", "pointResults": results, "feedback": _text(marks.get("feedback"), 500), "stars": stars,
+                "points": points, "speedBonusAwarded": points - stars * 10, "needsReview": needs_review,
+                "inputTokens": tokens.get("inputTokens", 0), "outputTokens": tokens.get("outputTokens", 0)}, points, "PENDING")
+        except Exception as error:                       # noqa: BLE001
+            if "ConditionalCheck" not in str(error) and "TransactionCanceled" not in str(error):
+                raise                                     # anything else: retried by the client, the PENDING item stays
+        return self.m.response(200, self._mine(self._get(code, answer_sk), question, session))
 
     @staticmethod
-    def _mine(answer, question):
-        return {"answer": answer["answer"], "pointResults": answer["pointResults"], "feedback": answer.get("feedback", ""),
-                "stars": int(answer["stars"]), "points": int(answer["points"]), "modelAnswer": question.get("modelAnswer", "")}
+    def _mine(answer, question, session):
+        """A learner's own result. The model answer only once the instructor has closed the question (or moved on),
+        so nobody can pass it to a classmate who's still writing."""
+        open_now = session["status"] == "QUESTION" and int(session.get("round") or 0) == int(answer.get("round") or 0)
+        return {"answer": answer["answer"], "status": answer.get("status", "MARKED"),
+                "pointResults": answer.get("pointResults") or [], "feedback": answer.get("feedback", ""),
+                "stars": int(answer.get("stars") or 0), "points": int(answer.get("points") or 0),
+                "modelAnswer": "" if open_now else question.get("modelAnswer", ""), "modelAnswerLater": open_now}
 
     # ---- the view (polled) ---------------------------------------------------------------
     def view(self, code, user_id, now):
         code, session = self._session(code)
         if not session:
             return self.m.response(404, {"message": "No live session with that code"})
-        status, current = session["status"], int(session.get("current") or 0)
+        status, current, round_no = session["status"], int(session.get("current") or 0), int(session.get("round") or 0)
         base = {"code": code, "title": session["title"], "hostName": session.get("hostName"), "status": status,
-                "current": current, "questionCount": int(session.get("questionCount") or 0), "serverNow": self.m.iso(now),
-                "endsAt": session.get("endsAt"), "share": bool(session.get("share"))}
+                "current": current, "round": round_no, "questionCount": int(session.get("questionCount") or 0),
+                "serverNow": self.m.iso(now), "endsAt": session.get("endsAt"), "share": bool(session.get("share")),
+                "speedBonus": bool(session.get("speedBonus"))}
         if session["hostId"] == user_id:
-            return self.m.response(200, {**base, **self._host_view(code, current)})
+            return self.m.response(200, {**base, **self._host_view(code, current, round_no)})
         question = self._get(code, self._q(current)) if current and status in ("QUESTION", "REVIEW") else None
-        mine = self._get(code, f"ANSWER#{current:02d}#{user_id}") if question else None
+        mine = self._get(code, f"ANSWER#{round_no:04d}#{user_id}") if question else None
         me = self._get(code, f"PLAYER#{user_id}")
         view = {**base, "isHost": False, "joined": bool(me), "myScore": int(me["score"]) if me else 0,
                 "question": {"index": current, "text": question["question"], "seconds": int(question["seconds"])} if question else None,
-                "mine": self._mine(mine, question) if mine else None}
-        if session.get("share") or status == "ENDED":
+                "mine": self._mine(mine, question, session) if mine else None}
+        if session.get("share"):                          # only ever when the instructor chooses - also after the end
             view["leaderboard"] = self._leaderboard(self._query(code, "PLAYER#"))
         return self.m.response(200, view)
 
@@ -299,29 +392,36 @@ class Live:
         ranked = sorted(players, key=lambda p: (-int(p.get("score") or 0), p.get("joinedAt", "")))
         return [{"name": p.get("name") or "Learner", "score": int(p.get("score") or 0)} for p in ranked]
 
-    def _host_view(self, code, current):
+    def _host_view(self, code, current, round_no):
         items = self._query(code)
         questions = sorted((i for i in items if i["SK"].startswith("Q#")), key=lambda i: i["SK"])
         players = [i for i in items if i["SK"].startswith("PLAYER#")]
-        answers = [i for i in items if i["SK"].startswith(f"ANSWER#{current:02d}#")] if current else []
+        answers = [i for i in items if i["SK"].startswith(f"ANSWER#{round_no:04d}#")] if round_no else []
+        marked = [a for a in answers if a.get("status", "MARKED") == "MARKED"]
         question = next((q for q in questions if int(q["index"]) == current), None)
         counts = []
         if question:
             for point in question["essentialPoints"]:
-                verdicts = [r["verdict"] for a in answers for r in a["pointResults"] if r["pointId"] == point["pointId"]]
+                verdicts = [r["verdict"] for a in marked for r in a.get("pointResults") or [] if r["pointId"] == point["pointId"]]
                 counts.append({"pointId": point["pointId"], "text": point["text"],
                                "covered": verdicts.count("covered"), "partial": verdicts.count("partial")})
-        answered_per_question = {}
+        per_round = {}
         for i in items:
             if i["SK"].startswith("ANSWER#"):
-                answered_per_question[int(i["index"])] = answered_per_question.get(int(i["index"]), 0) + 1
+                per_round[int(i.get("round") or 0)] = per_round.get(int(i.get("round") or 0), 0) + 1
         return {"isHost": True,
                 "questions": [{"index": int(q["index"]), "question": q["question"], "seconds": int(q["seconds"]),
                                "modelAnswer": q.get("modelAnswer", ""), "essentialPoints": q["essentialPoints"],
-                               "answered": answered_per_question.get(int(q["index"]), 0)} for q in questions],
+                               "answered": per_round.get(int(q.get("lastRound") or -1), 0)} for q in questions],
                 "players": sorted((p.get("name") or "Learner") for p in players),
-                "answered": len(answers), "pointCounts": counts,
-                "answers": [{"name": a.get("name") or "Learner", "answer": a["answer"], "stars": int(a["stars"]),
-                             "feedback": a.get("feedback", ""), "pointResults": a["pointResults"]}
+                # joined -> answered (submitted) -> marking -> marked / needs a look: never "missed" when it's still marking
+                "answered": len(answers), "marking": sum(a.get("status") == "PENDING" for a in answers),
+                "marked": len(marked), "unmarked": sum(a.get("status") == "UNMARKED" for a in answers),
+                "needsReview": sum(bool(a.get("needsReview")) for a in marked),
+                "pointCounts": counts,
+                "answers": [{"learner": a["learnerSub"], "name": a.get("name") or "Learner", "answer": a["answer"],
+                             "status": a.get("status", "MARKED"), "stars": int(a.get("stars") or 0),
+                             "needsReview": bool(a.get("needsReview")), "overridden": bool(a.get("overridden")),
+                             "feedback": a.get("feedback", ""), "pointResults": a.get("pointResults") or []}
                             for a in sorted(answers, key=lambda a: a["answeredAt"])],
                 "leaderboard": self._leaderboard(players)}

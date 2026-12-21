@@ -52,7 +52,7 @@ export async function renderLive(app, first, second) {
 function renderJoin(app) {
   const user = currentUser();
   const code = el("input", { className: "live-code-input", maxLength: 8, placeholder: "ABC123", ariaLabel: "Join code",
-                             autocapitalize: "characters", autocomplete: "off" });
+                             autocapitalize: "characters", autocomplete: "off", spellcheck: false });
   const status = el("p", { className: "status", role: "status" });
   const join = (event) => {
     event.preventDefault();
@@ -60,7 +60,13 @@ function renderJoin(app) {
     if (value.length !== 6) { status.textContent = "A join code has 6 letters and numbers."; return; }
     location.hash = `#/live/${value}`;
   };
-  const host = isInstructor(user) ? (() => {
+  const joinCard = el("section", { className: "live-card live-entry-card" },
+    el("h2", {}, "Join a live session"),
+    el("p", { className: "meta" }, "Type the 6-character code your instructor shows on screen or in the chat."),
+    el("form", { className: "live-entry-form", onsubmit: join }, code, el("button", { className: "btn" }, "Join")),
+    status);
+
+  const hostCard = isInstructor(user) ? (() => {
     const title = el("input", { maxLength: 120, placeholder: "e.g. Week 3 - CloudFront and S3", ariaLabel: "Session title" });
     const hostStatus = el("p", { className: "status", role: "status" });
     const start = async (event) => {
@@ -75,21 +81,23 @@ function renderJoin(app) {
       }
     };
     const recent = recentSessions();
-    return el("section", { className: "live-card" },
+    return el("section", { className: "live-card live-entry-card" },
       el("h2", {}, "Run a Live Dojo"),
       el("p", { className: "meta" }, "Ask questions during your live class. Paste your notes and ClipSensei drafts them; learners answer on their own devices."),
-      el("form", { className: "row-input", onsubmit: start }, title, el("button", { className: "btn" }, "Start a session")),
+      el("form", { className: "live-entry-form", onsubmit: start }, title, el("button", { className: "btn" }, "Start a session")),
       hostStatus,
-      recent.length ? el("p", { className: "meta" }, "Your recent sessions: ",
-        ...recent.flatMap((s) => [el("a", { href: `#/live/host/${s.code}` }, `${s.title} (${s.code})`), " "])) : null);
+      recent.length ? el("div", { className: "live-recent" }, el("span", { className: "meta" }, "Your recent sessions"),
+        ...recent.map((s) => el("a", { className: "tag", href: `#/live/host/${s.code}` }, `${s.title} · ${s.code}`))) : null);
   })() : null;
+
   app.replaceChildren(el("section", { className: "live" },
-    el("p", { className: "eyebrow" }, "Live Dojo"),
-    el("h1", {}, "Join a live session"),
-    sensei("Your instructor shows a join code on screen. Type it here and I'll bring you the questions as they're asked."),
-    el("form", { className: "row-input live-join", onsubmit: join }, code, el("button", { className: "btn big" }, "Join")),
-    status,
-    host));
+    el("header", { className: "live-head" },
+      el("p", { className: "eyebrow" }, "Live Dojo"),
+      el("h1", {}, "Questions during a live class"),
+      sensei(hostCard
+        ? "Join a session with the code on screen - or start your own and I'll draft the questions from your notes."
+        : "Your instructor shows a join code on screen. Type it here and I'll bring you the questions as they're asked.")),
+    el("div", { className: `live-entry${hostCard ? "" : " single"}` }, joinCard, hostCard)));
   code.focus();
 }
 
@@ -97,6 +105,14 @@ function renderJoin(app) {
 // Marked answer (shared by the learner's own result)
 // ---------------------------------------------------------------------------
 function markedAnswer(mine) {
+  if (mine.status === "PENDING") {
+    return el("div", { className: "live-result" }, sensei("Got it - I'm marking your answer…"), el("div", { className: "live-wait" }));
+  }
+  if (mine.status === "UNMARKED") {
+    return el("div", { className: "live-result" },
+      sensei("Your answer is saved. I couldn't mark it this time - your instructor can go through it with you."),
+      el("details", { open: true }, el("summary", {}, "Your answer"), el("p", {}, mine.answer)));
+  }
   return el("div", { className: "live-result" },
     starRow(mine.stars),
     el("p", { className: "live-points" }, mine.points ? `+${mine.points} live points` : "No live points this time - read the model answer."),
@@ -107,7 +123,8 @@ function markedAnswer(mine) {
         el("div", {}, el("p", { className: "point-text" }, p.point), el("p", { className: "verdict" }, label),
           p.evidence ? el("blockquote", {}, p.evidence) : null));
     })),
-    mine.modelAnswer ? el("details", { className: "live-model" }, el("summary", {}, "Model answer"), el("p", {}, mine.modelAnswer)) : null,
+    mine.modelAnswer ? el("details", { className: "live-model" }, el("summary", {}, "Model answer"), el("p", {}, mine.modelAnswer))
+      : mine.modelAnswerLater ? el("p", { className: "meta" }, "The model answer appears when your instructor closes the question.") : null,
     el("details", {}, el("summary", {}, "Your answer"), el("p", {}, mine.answer)));
 }
 
@@ -132,17 +149,21 @@ async function renderPlay(app, code) {
   const me = currentUser()?.name;
   const root = el("section", { className: "live" });
   app.replaceChildren(root);
-  const boxes = {};                                 // one answer box per question: polling never wipes what you typed
+  const boxes = {};                                 // one answer box per round: polling never wipes what you typed
+  const draftKey = (round) => `liveDraft:${code}:${round}`;
+  const loadDraft = (round) => { try { return localStorage.getItem(draftKey(round)) || ""; } catch { return ""; } };
+  const saveDraft = (round, text) => { try { text ? localStorage.setItem(draftKey(round), text) : localStorage.removeItem(draftKey(round)); } catch { /* storage blocked: fine */ } };
   const timer = el("span", { className: "live-timer", ariaLive: "off" });
   let view = null;
   let offset = 0;
   let lastKey = "";
   let sending = false;
 
-  const box = (index) => {
-    if (!boxes[index]) {
-      const text = el("textarea", { rows: 6, maxLength: 2000, ariaLabel: "Your answer",
-                                    placeholder: "Answer in your own words - a few sentences." });
+  const box = (index, round) => {
+    if (!boxes[round]) {
+      const text = el("textarea", { rows: 6, maxLength: 2000, ariaLabel: "Your answer", value: loadDraft(round),
+                                    placeholder: "Answer in your own words - a few sentences.",
+                                    oninput: () => saveDraft(round, text.value) });   // a refresh or lost signal keeps it
       const send = el("button", { className: "btn big" }, "Send answer");
       const status = el("p", { className: "status", role: "status" });
       send.onclick = async () => {
@@ -153,6 +174,7 @@ async function renderPlay(app, code) {
         status.textContent = "ClipSensei is marking…";
         try {
           await api(`/live/${enc(code)}/answer`, { method: "POST", body: { index, answer: text.value } });
+          saveDraft(round, "");
           lastKey = "";                            // show the result straight away
           await poll();
         } catch (error) {
@@ -163,9 +185,9 @@ async function renderPlay(app, code) {
           sending = false;
         }
       };
-      boxes[index] = { text, send, status };
+      boxes[round] = { text, send, status };
     }
-    return boxes[index];
+    return boxes[round];
   };
 
   const draw = () => {
@@ -180,7 +202,7 @@ async function renderPlay(app, code) {
         el("h2", {}, view.question.text), markedAnswer(view.mine)),
         el("p", { className: "meta" }, "Waiting for the next question…"));
     } else if (view.status === "QUESTION") {
-      const b = box(view.question.index);
+      const b = box(view.question.index, view.round);
       parts.push(el("section", { className: "live-card" },
         el("div", { className: "live-qhead" }, el("p", { className: "eyebrow" }, `Question ${view.question.index}`), timer),
         el("h2", {}, view.question.text), b.text, el("div", { className: "row-input" }, b.send), b.status));
@@ -197,21 +219,27 @@ async function renderPlay(app, code) {
     const left = secondsLeft(view.endsAt, offset);
     timer.textContent = left ? `⏱ ${clock(left)}` : "Time's up";
     timer.classList.toggle("low", left <= 10);
-    const b = boxes[view.current];
+    const b = boxes[view.round];
     if (b && !left && !sending) { b.send.disabled = true; b.text.disabled = true; b.status.textContent = "Time's up for this question."; }
   };
 
+  let polling = false;
   async function poll() {
     if (!location.hash.toUpperCase().startsWith(`#/LIVE/${code}`)) return stopTimers();   // left the page
+    if (polling || (document.hidden && view && view.status !== "QUESTION")) return;      // never overlap; rest when hidden
+    polling = true;
     try {
       view = await api(`/live/${enc(code)}`);
     } catch {
       return;                                       // a missed poll is fine
+    } finally {
+      polling = false;
     }
     offset = clockOffset(view.serverNow);
     // While you're typing, others scoring doesn't redraw the page (it would take your cursor away)
     const typing = view.status === "QUESTION" && !view.mine;
-    const key = [view.status, view.current, view.mine ? 1 : 0, view.myScore, typing ? "" : JSON.stringify(view.leaderboard || [])].join("|");
+    const key = [view.status, view.round, view.mine ? view.mine.status + view.mine.modelAnswer.length : 0, view.myScore,
+                 typing ? "" : JSON.stringify(view.leaderboard || [])].join("|");
     if (key !== lastKey && !sending) {
       lastKey = key;
       draw();
@@ -317,6 +345,21 @@ async function renderHost(app, code) {
       panel.prepend(el("p", { className: "error" }, error.message));
     }
   };
+  // One learner's answer, with each key idea's verdict as a one-click correction (the score follows)
+  const VERDICT_LABEL = { covered: "✓ got it", partial: "◐ partly", missing: "✗ missed", uncertain: "? unclear" };
+  const answerRow = (a) => el("li", { className: `live-answer ${a.status.toLowerCase()}` },
+    el("div", { className: "live-answer-head" }, el("strong", {}, a.name),
+      a.status === "MARKED" ? el("span", {}, "★".repeat(a.stars) + "☆".repeat(3 - a.stars)) : el("span", { className: "tag" }, a.status === "PENDING" ? "marking…" : "not marked"),
+      a.overridden ? el("span", { className: "tag" }, "corrected") : a.needsReview ? el("span", { className: "tag warn" }, "needs a look") : null),
+    el("p", {}, a.answer),
+    a.status === "PENDING" ? null : el("div", { className: "live-verdicts" }, ...(a.pointResults.length ? a.pointResults
+      : (view.questions.find((x) => x.index === view.current)?.essentialPoints || []).map((p) => ({ pointId: p.pointId, point: p.text, verdict: "missing" })))
+      .map((r) => el("label", { className: "live-verdict" }, el("span", {}, r.point),
+        el("select", { ariaLabel: `Verdict for ${r.point}`, onchange: (e) => control({ action: "override", learner: a.learner,
+                                                                                         pointId: r.pointId, verdict: e.target.value }) },
+          ...["covered", "partial", "missing"].map((v) => el("option", { value: v, selected: r.verdict === v }, VERDICT_LABEL[v])),
+          r.verdict === "uncertain" ? el("option", { value: "", selected: true, disabled: true }, VERDICT_LABEL.uncertain) : null)))));
+
   const draw = () => {
     const q = view.questions.find((x) => x.index === view.current);
     const asking = view.status === "QUESTION";
@@ -333,23 +376,28 @@ async function renderHost(app, code) {
         el("div", { className: "live-qhead" }, el("p", { className: "eyebrow" }, `Question ${q.index} of ${view.questions.length}`),
           asking ? timer : el("span", { className: "tag" }, "closed")),
         el("h2", {}, q.question),
-        el("p", { className: "live-answered" }, `${view.answered} of ${view.players.length} answered`),
-        asking ? el("button", { className: "btn", onclick: () => control({ action: "close" }) }, "■ Close question")
+        el("p", { className: "live-answered" }, `${view.answered} of ${view.players.length} answered`,
+          view.marking ? el("span", { className: "tag busy" }, `${view.marking} marking…`) : null,
+          view.unmarked ? el("span", { className: "tag warn" }, `${view.unmarked} not marked`) : null,
+          view.needsReview ? el("span", { className: "tag warn" }, `${view.needsReview} need a look`) : null),
+        asking ? el("div", { className: "row-input" },
+          el("button", { className: "btn", onclick: () => control({ action: "close" }) }, "■ Close question"),
+          el("button", { className: "btn ghost small", onclick: () => control({ action: "extend", seconds: 30 }) }, "+30 s"),
+          el("button", { className: "btn ghost small", onclick: () => control({ action: "extend", seconds: 60 }) }, "+60 s"))
           : q.index < view.questions.length
             ? el("button", { className: "btn big", onclick: () => control({ action: "start", index: q.index + 1 }) }, `Next question ▶`)
             : null);
-      if (view.answered) {
-        section.append(el("h3", {}, "How many got each key idea"),
+      if (view.marked) {
+        section.append(el("h3", {}, `How many got each key idea (of ${view.marked} marked)`),
           el("ul", { className: "live-bars" }, ...view.pointCounts.map((p) => {
-            const share = Math.round(((p.covered + p.partial / 2) / view.answered) * 100);
+            const share = Math.round(((p.covered + p.partial / 2) / view.marked) * 100);
             return el("li", {}, el("span", {}, p.text),
               el("div", { className: "progress-bar" }, Object.assign(el("div", { className: "progress-fill" }), { style: `width:${share}%` })),
               el("small", {}, `${p.covered} got it · ${p.partial} partly`));
           })),
           el("label", { className: "check" }, el("input", { type: "checkbox", checked: showAnswers,
             onchange: (e) => { showAnswers = e.target.checked; draw(); } }), " Show answers (keep off when this screen is projected)"),
-          showAnswers ? el("ul", { className: "live-answers" }, ...view.answers.map((a) =>
-            el("li", {}, el("strong", {}, a.name), " ", "★".repeat(a.stars) + "☆".repeat(3 - a.stars), el("p", {}, a.answer)))) : null);
+          showAnswers ? el("ul", { className: "live-answers" }, ...view.answers.map(answerRow)) : null);
       }
       parts.push(section);
     } else {
@@ -368,6 +416,8 @@ async function renderHost(app, code) {
     parts.push(el("div", { className: "row-input" },
       el("label", { className: "check" }, el("input", { type: "checkbox", checked: view.share,
         onchange: (e) => control({ action: "share", share: e.target.checked }) }), " Share the leaderboard with learners"),
+      el("label", { className: "check" }, el("input", { type: "checkbox", checked: view.speedBonus,
+        onchange: (e) => control({ action: "speed", on: e.target.checked }) }), " Speed bonus (rewards quick answers)"),
       view.status !== "ENDED" ? el("button", { className: "btn ghost", onclick: async () => {
         if (await confirmDialog({ title: "End this session?", confirmLabel: "End session", danger: true,
           message: ["Learners can't answer any more. They see the final leaderboard."] })) control({ action: "end" });
@@ -383,15 +433,21 @@ async function renderHost(app, code) {
     timer.classList.toggle("low", left <= 10);
   };
   let lastKey = "";
+  let polling = false;
   async function poll() {
     if (!location.hash.toUpperCase().startsWith(`#/LIVE/HOST/${code}`)) return stopTimers();
+    if (polling) return;                              // never two polls at once on a slow connection
+    polling = true;
     try {
       view = await api(`/live/${enc(code)}`);
     } catch {
       return;
+    } finally {
+      polling = false;
     }
     offset = clockOffset(view.serverNow);
-    const key = JSON.stringify([view.status, view.current, view.players, view.answered, view.share, view.leaderboard,
+    const key = JSON.stringify([view.status, view.round, view.endsAt, view.players, view.share, view.speedBonus, view.leaderboard,
+                                view.answers.map((a) => [a.learner, a.status, a.stars, a.overridden]),
                                 view.questions.map((q) => [q.index, q.answered, q.question])]);
     if (key !== lastKey) { lastKey = key; draw(); }
   }

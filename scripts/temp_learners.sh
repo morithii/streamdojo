@@ -19,7 +19,8 @@ PROFILE_ARG=()
 REGION="eu-west-2"
 STACK="streamdojo-dev"
 
-aws_() { aws "$@" "${PROFILE_ARG[@]}" --region "$REGION"; }
+# ${arr[@]+"${arr[@]}"}: expands to nothing when the list is empty (macOS bash 3.2 treats a bare empty list as an error)
+aws_() { aws "$@" ${PROFILE_ARG[@]+"${PROFILE_ARG[@]}"} --region "$REGION"; }
 
 if [ "$ACTION" != "create" ] && [ "$ACTION" != "delete" ]; then
   echo "Usage: bash scripts/temp_learners.sh create|delete [how many, default 5]"
