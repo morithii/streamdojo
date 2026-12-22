@@ -53,6 +53,7 @@ And in a **live class**, on Google Meet, Zoom or in the room, **Live Dojo** list
 - [Security](#security)
 - [DevSecOps pipeline](#devsecops-pipeline)
 - [Operations](#operations)
+- [Disaster recovery](#disaster-recovery)
 - [Cost](#cost)
 - [Challenges and what I learned](#challenges-and-what-i-learned)
 - [Run it yourself](#run-it-yourself)
@@ -302,6 +303,44 @@ Branch protection, push protection, CodeQL and Dependabot are always on in GitHu
 - **Budget:** an AWS Budget alerts at 80% of actual and 100% of forecast monthly spend.
 - **Tests:** 319 tests cover every Lambda function with fake AWS clients, the SAM template's security settings, the pipeline's security rules, and the frontend (every page script must parse as a browser module; no browser pop-ups).
 
+## Disaster recovery
+
+*Designed, not yet built.* StreamDojo runs in one Region (London, eu-west-2). This is the plan for surviving the loss of that Region, and why it's this plan.
+
+**Start from the business, not the technology.** A learning platform is not a bank: if it's down for a few hours, learners practise later and spaced reviews simply wait a day. Losing data is worse than downtime, because learners' progress, belts and the instructors' reviewed questions took real effort. So the targets are:
+
+| Objective | Target | Why |
+|---|---|---|
+| **RPO** (how much data we may lose) | about 1 hour | progress and reviewed questions are the valuable part |
+| **RTO** (how long we may be down) | under 4 hours | nobody's safety or money depends on it; a live class can move to another day |
+
+**What already protects StreamDojo inside one Region**
+
+- **DynamoDB point-in-time recovery** on both tables: restore to any second in the last 35 days. This covers the most likely disaster, a bug or a mistake that deletes or corrupts data.
+- **Versioned original uploads** (kept 30 days after replacement or deletion), so a lesson can always be processed again.
+- **Everything else is code:** the whole stack redeploys from `template.yaml`, and the website from Git.
+- **Serverless and Multi-AZ by default:** Lambda, API Gateway, DynamoDB and S3 already survive the loss of an Availability Zone. That's high availability, not disaster recovery: it doesn't help if the Region is lost.
+
+**The four AWS strategies, applied to StreamDojo**
+
+| Strategy | What it would mean here | RPO / RTO | Extra cost |
+|---|---|---|---|
+| **Backup and restore** | S3 Cross-Region Replication of uploads and media to Ireland (eu-west-1); AWS Backup copies DynamoDB to Ireland every hour; on failover, deploy the stack there and restore | about 1 hour / a few hours | storage only: a few pounds a month |
+| **Pilot light** | as above, plus DynamoDB global tables and the stack already deployed in Ireland but receiving no traffic; Route 53 fails over | seconds / under an hour | low: serverless costs almost nothing while idle |
+| **Warm standby** | pilot light, but serving a little real traffic so it's proven to work | seconds / minutes | low to medium |
+| **Multi-site active/active** | both Regions serve learners at once | near zero / near zero | high, and DynamoDB writes from two Regions need conflict rules |
+
+The first three are *active/passive* (one Region serves, the other waits); the last is *active/active*.
+
+**The choice: backup and restore first, then pilot light.** Backup and restore meets both targets for a few pounds a month, so that's the first step. Pilot light is the upgrade if StreamDojo is ever sold to schools with a contractual uptime target. Because the platform is serverless, a dormant second stack costs almost nothing, which makes pilot light unusually cheap here. Active/active isn't worth the cost and complexity for a learning platform.
+
+**Gaps to close first** (whichever strategy is chosen)
+
+- **Cognito users can't be replicated to another Region.** After a Region loss, learners would need new accounts. The fix: export users on a schedule, or move sign-in to a provider that is already multi-Region.
+- **The tables and buckets have no `DeletionPolicy: Retain`,** so deleting the CloudFormation stack would delete the data with it. This is a one-line fix per resource, and the first thing to do.
+- **The processed-media bucket isn't versioned** (Cross-Region Replication needs versioning). Everything in it can be rebuilt by running the pipeline again on the originals, so it's lower risk.
+- **A plan that has never been tested is a guess:** the build would include a scripted drill that restores into Ireland, times it, and records the real RTO and RPO here.
+
 ## Cost
 
 Almost no fixed cost: when nobody's using it, StreamDojo costs a few dollars a month (a KMS key, the dashboard and alarms). Everything else is pay-per-use. Storage gets cheaper as it ages: S3 lifecycle rules move original uploads to Standard-IA and then Glacier, lessons nobody is watching drop to a cheaper Intelligent-Tiering tier, and half-finished uploads are cleaned up after 7 days.
@@ -436,7 +475,7 @@ This version is deliberately scoped:
 - [ ] **Learners' own sign-in** and course invite links
 - [ ] **Protect the videos:** CloudFront signed cookies after sign-in, then AES-128 encrypted HLS
 - [x] **Custom domain:** streamdojo.cloudclub.io (Route 53 subdomain delegated from the cloudclub.io account, ACM certificate in us-east-1, TLS 1.2+)
-- [ ] **Disaster recovery:** S3 cross-region replication, AWS Backup, a tested recovery runbook
+- [ ] **Disaster recovery** ([designed](#disaster-recovery)): `DeletionPolicy: Retain`, S3 Cross-Region Replication and AWS Backup copies to Ireland, a timed recovery drill; pilot light later
 - [x] **S3 lifecycle rules:** originals to Standard-IA (60 days) and Glacier (180 days); streamed media to Intelligent-Tiering
 - [ ] **Optimizations:** Bedrock prompt caching, Lambda Power Tuning
 - [ ] **Multi-tenancy:** a separate space per instructor or school
