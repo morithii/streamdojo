@@ -1,5 +1,5 @@
 # Tools used by the CI pipeline and for local testing (not deployed to Lambda)
-pytest==9.0.3
-cfn-lint==1.22.2
-PyYAML==6.0.2
-boto3==1.35.90   # Lambda already includes boto3; listed here so unit tests can import it
+pytest==9.2.0
+cfn-lint==1.64.0
+PyYAML==6.0.5
+boto3==1.45.6   # Lambda already includes boto3; listed here so unit tests can import it
